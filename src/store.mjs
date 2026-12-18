@@ -36,18 +36,23 @@ export class JsonStore {
     return { revision: this.record.revision, updatedAt: this.record.updatedAt, state: this.record.state }
   }
 
-  async saveAll(state, revision) {
+  // expectedRevision을 넘기면 현재 저장된 revision과 같을 때만 저장한다(다른 프로세스/탭의 선행 저장 보호).
+  async saveAll(state, revision, expectedRevision) {
     const prev = this.chain
     let release
     this.chain = new Promise(r => { release = r })
     await prev
     try {
+      if (expectedRevision !== undefined && expectedRevision !== null && Number(this.record.revision) !== Number(expectedRevision)) {
+        return false
+      }
       this.record.state = state
       this.record.revision = revision
       this.record.updatedAt = new Date().toISOString()
       const tmp = `${this.file}.${process.pid}.${Date.now()}.tmp`
       await fs.writeFile(tmp, JSON.stringify(this.record), 'utf8')
       await fs.rename(tmp, this.file)
+      return true
     } finally {
       release()
     }
@@ -116,13 +121,34 @@ export class PgStore {
     return { revision: Number(row.revision), updatedAt: row.updated_at?.toISOString?.() || null, state: row.data }
   }
 
-  async saveAll(state, revision) {
+  // expectedRevision을 넘기면 조건부(CAS) UPDATE로 저장해, 다른 인스턴스가 먼저 저장한 경우 false를 돌려준다.
+  async saveAll(state, revision, expectedRevision) {
+    if (expectedRevision !== undefined && expectedRevision !== null) {
+      const r = await this.pool.query(
+        `UPDATE ringtable_state SET data = $1::jsonb, revision = $2, updated_at = now()
+         WHERE id = 1 AND revision = $3`,
+        [JSON.stringify(state), revision, expectedRevision],
+      )
+      if (r.rowCount > 0) return true
+      // 최초 행 생성(revision 0 기대)만 INSERT 허용
+      if (Number(expectedRevision) === 0) {
+        const ins = await this.pool.query(
+          `INSERT INTO ringtable_state (id, data, revision, updated_at)
+           VALUES (1, $1::jsonb, $2, now())
+           ON CONFLICT (id) DO NOTHING`,
+          [JSON.stringify(state), revision],
+        )
+        return ins.rowCount > 0
+      }
+      return false
+    }
     await this.pool.query(
       `INSERT INTO ringtable_state (id, data, revision, updated_at)
        VALUES (1, $1::jsonb, $2, now())
        ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, revision = EXCLUDED.revision, updated_at = now()`,
       [JSON.stringify(state), revision],
     )
+    return true
   }
 
   async hasEvent(eventId) {

@@ -36,8 +36,9 @@ function json(res, status, obj, extraHeaders = {}) {
     'Content-Length': body.length,
     'Cache-Control': 'no-store',
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, Idempotency-Key, X-Kat-Tool-Token',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, Idempotency-Key, X-Kat-Tool-Token, If-Match',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+    'Access-Control-Expose-Headers': 'ETag',
     ...extraHeaders,
   })
   res.end(body)
@@ -111,6 +112,35 @@ function rememberIdempotency(state, key, statusCode, response) {
 
 function reservationView(state, b, index) {
   return { ...b, index, tables: namesOf(state, b) }
+}
+
+// PUT /api/state 의 기준 revision 해석: If-Match 헤더 > body.baseRevision > body.meta.revision > state.meta.revision
+function parseRevisionValue(v) {
+  if (v === undefined || v === null || v === '') return undefined
+  if (typeof v === 'number' && Number.isFinite(v)) return Math.trunc(v)
+  const s = String(v).trim().replace(/^W\//, '').replace(/^"|"$/g, '')
+  if (s === '' || s === '*') return undefined
+  if (!/^-?\d+$/.test(s)) throw new ApiError(400, 'baseRevision(또는 If-Match)은 0 이상의 정수여야 합니다.')
+  return Number(s)
+}
+
+function parseBaseRevision(req, body, incomingRaw) {
+  const ifMatch = req.headers['if-match']
+  if (typeof ifMatch === 'string' && ifMatch.trim()) {
+    const v = parseRevisionValue(ifMatch)
+    if (v !== undefined) return v
+  }
+  const wrapped = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+  const candidates = [
+    wrapped.baseRevision,
+    wrapped.meta && typeof wrapped.meta === 'object' ? wrapped.meta.revision : undefined,
+    incomingRaw && typeof incomingRaw === 'object' && incomingRaw.meta && typeof incomingRaw.meta === 'object' ? incomingRaw.meta.revision : undefined,
+  ]
+  for (const c of candidates) {
+    const v = parseRevisionValue(c)
+    if (v !== undefined) return v
+  }
+  return undefined
 }
 
 // ---------------- KAT 웹훅 ----------------
@@ -350,15 +380,29 @@ async function handleApi(req, res, url) {
   if (p === '/api/state') {
     if (method === 'GET') {
       const c = await repo.read()
-      return json(res, 200, { ok: true, revision: c.revision, updatedAt: c.updatedAt, storage: store.kind, state: c.state })
+      return json(res, 200, { ok: true, revision: c.revision, updatedAt: c.updatedAt, storage: store.kind, state: c.state }, { ETag: `"${c.revision}"` })
     }
     if (method === 'PUT' || method === 'POST') {
       const body = await readJson(req, 4 * 1024 * 1024)
-      const incoming = normalizeState(body.state ?? body)
+      const wrapped = body && typeof body === 'object' && !Array.isArray(body)
+      const incomingRaw = wrapped ? (body.state ?? body) : body
+      const incoming = normalizeState(incomingRaw)
       if (!incoming) throw new ApiError(400, 'state 객체가 필요합니다.')
       if (!Array.isArray(incoming.tables) || !incoming.tables.length) throw new ApiError(400, 'state.tables 가 필요합니다.')
-      const saved = await repo.replaceState(incoming, body.baseRevision)
-      return json(res, 200, { ok: true, revision: saved.revision, updatedAt: saved.updatedAt, storage: store.kind, state: saved.state })
+      const baseRevision = parseBaseRevision(req, body, incomingRaw)
+      // 선택: 명시적 삭제 의사(레거시 병합에서만 사용). 예) { bookIds: ['bk_x'], callIds: [], orderIds: [] }
+      const deleted = wrapped && body.deleted && typeof body.deleted === 'object' ? body.deleted : undefined
+      const saved = await repo.replaceState(incoming, baseRevision, { deleted })
+      if (saved && saved.conflict) {
+        const message = '그 사이 다른 곳(KAT 전화·다른 탭)에서 먼저 저장되었습니다. 최신 상태와 병합한 뒤 다시 저장해 주세요.'
+        return json(res, 409, {
+          ok: false, code: 'REVISION_CONFLICT', error: message, message,
+          baseRevision: baseRevision ?? null,
+          revision: saved.revision, updatedAt: saved.updatedAt, storage: store.kind,
+          state: saved.state,
+        }, { ETag: `"${saved.revision}"` })
+      }
+      return json(res, 200, { ok: true, revision: saved.revision, updatedAt: saved.updatedAt, storage: store.kind, state: saved.state }, { ETag: `"${saved.revision}"` })
     }
     throw new ApiError(405, 'Method Not Allowed')
   }
@@ -436,6 +480,11 @@ async function handleApi(req, res, url) {
         const c = state.calls[idx]
         if (body.follow !== undefined) c.follow = !!body.follow
         if (body.review !== undefined) c.review = !!body.review
+        if (body.follow !== undefined || body.review !== undefined) {
+          const nowIso = new Date().toISOString()
+          c.flagsAt = nowIso
+          c.updatedAt = nowIso
+        }
         return { ...c, index: idx }
       })
       return json(res, 200, { ok: true, call: updated })
@@ -525,7 +574,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'OPTIONS') {
       res.writeHead(204, {
         'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization, Idempotency-Key, X-Kat-Tool-Token',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization, Idempotency-Key, X-Kat-Tool-Token, If-Match',
         'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
       })
       return res.end()

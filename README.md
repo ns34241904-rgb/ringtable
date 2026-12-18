@@ -11,7 +11,7 @@
 ```bash
 npm install      # 선택(JSON 모드만 쓸 땐 없이도 됨, pg 포함)
 npm start        # http://127.0.0.1:8787
-npm test         # 스모크 69개 + UI 동기화 26개 + KAT 설정 모의 8개
+npm test         # 스모크 86개 + UI 동기화 37개 + KAT 설정 모의 8개
 ```
 
 - 배포·KAT 콘솔 등록·네이버클라우드 이전: [DEPLOY.md](DEPLOY.md)
@@ -45,7 +45,7 @@ ringtable-app/
 | 경로 | 용도 |
 | --- | --- |
 | `GET /api/health` | 헬스 체크 |
-| `GET /api/state` · `PUT /api/state` | UI 전체 상태 조회·저장(병합) |
+| `GET /api/state` · `PUT /api/state` | UI 전체 상태 조회·저장. `baseRevision`(또는 `If-Match`)이 현재 revision과 다르면 `409 REVISION_CONFLICT` + 최신 state 반환(클라이언트가 3-way 병합 후 재시도), 생략된 레거시 저장은 KAT 예약·통화를 보존하며 안전 병합 |
 | `GET/POST /api/reservations` · `GET/PATCH/DELETE /api/reservations/:id` | 예약 CRUD |
 | `GET /api/calls` · `GET/PATCH /api/calls/:id` | 통화 기록 |
 | `POST /api/kat/check-availability` | KAT 도구 — 빈자리 조회(1~4번, 1+2 창가 합석) |

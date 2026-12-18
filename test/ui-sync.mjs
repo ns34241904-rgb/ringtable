@@ -67,9 +67,15 @@ try {
   const getEl = sel => { if (!els.has(sel)) els.set(sel, makeElement(sel)); return els.get(sel) }
   const storage = new Map()
   const intervals = []
+  const fetchLog = []
   const sandbox = {
     console,
-    fetch: (url, opts) => fetch(url.startsWith('http') ? url : base + url, opts),
+    fetch: async (url, opts) => {
+      const target = url.startsWith('http') ? url : base + url
+      const res = await fetch(target, opts)
+      try { fetchLog.push({ url: new URL(target).pathname, method: (opts && opts.method) || 'GET', status: res.status }) } catch {}
+      return res
+    },
     localStorage: {
       getItem: k => (storage.has(k) ? storage.get(k) : null),
       setItem: (k, v) => storage.set(k, String(v)),
@@ -172,6 +178,65 @@ try {
   check('KAT이 만든 예약이 서버에 남아 있음', s2.state.book.some(b => b.id === katBefore.reservationId))
   check('브라우저가 저장한 새 주문도 서버에 반영', s2.state.orders.some(o => o.id === 9902))
   check('응답 병합으로 KAT 예약이클라이언트 db에도 추가됨', vm.runInContext('db.book.some(b=>b.name==="병합확인손님")', ctx))
+
+  console.log('\n[UI-5b] 웹이 읽은 뒤 KAT 전화 예약·통화가 들어와도 웹 설정 수정이 둘 다 보존(409 → 3-way 병합 → 재저장)')
+  {
+    await vm.runInContext('pollState()', ctx)
+    await sleep(100)
+    const sBefore = await (await fetch(base + '/api/state')).json()
+    const revRead = sBefore.revision
+    check('웹이 기준 revision을 읽음', vm.runInContext('serverRev', ctx) === revRead, `${vm.runInContext('serverRev', ctx)} vs ${revRead}`)
+    // 그 사이 KAT 전화 예약 + 통화 웹훅이 서버에 들어옴 (웹은 아직 폴링 전)
+    const phoneRes = await (await fetch(base + '/api/kat/create-reservation', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Zerocall-Call-Id': 'ch-race-ui' },
+      body: JSON.stringify({ name: '동시전화손님', phone: '010-2323-4545', date: tomorrow, time: '16:30', num: 2 }),
+    })).json()
+    const hookRes = await (await fetch(base + '/api/kat/webhook', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        eventId: 'evt-race-ui', eventType: 'CALL_COMPLETED', timestamp: new Date().toISOString(),
+        data: {
+          callHistoryId: 'ch-race-ui', fromNumber: '01023234545', toNumber: '07052755951', isInbound: true,
+          status: 'ANSWERED', tag: 'AI', duration: 55, summary: '내일 4시 30분 2명 예약 접수',
+          sttAI: [{ role: 'agent', text: '예약 접수했습니다.', timestamp: 1 }],
+          sttDirect: [{ role: 'customer', text: '내일 네 시 반 두 명요.', timestamp: 0.5 }],
+          startedAt: new Date(Date.now() - 60e3).toISOString(), completedAt: new Date().toISOString(),
+        },
+      }),
+    })).json()
+    check('그 사이 KAT 전화 예약·통화가 서버에 들어와 revision 증가', phoneRes.status === '확정' && hookRes.ok === true, JSON.stringify({ p: phoneRes.status, h: hookRes.ok }))
+    const sMid = await (await fetch(base + '/api/state')).json()
+    check('서버 revision이 웹이 읽은 기준보다 커짐', sMid.revision >= revRead + 2 && sMid.state.book.some(b => b.id === phoneRes.reservationId) && sMid.state.calls.some(c => c.katCallId === 'ch-race-ui'))
+    check('웹의 serverRev는 아직 낡은 기준 그대로', vm.runInContext('serverRev', ctx) === revRead)
+
+    const logStart = fetchLog.length
+    // 웹에서 매장 정보(menu)를 수정 저장 — 낡은 baseRevision으로 PUT
+    vm.runInContext(`db.menu='들깨 칼국수 12,000원, 수육 한 접시 26,000원, 만두 9,000원'; save()`, ctx)
+    await sleep(1300)
+    const putLogs = fetchLog.slice(logStart).filter(x => x.url === '/api/state' && x.method === 'PUT')
+    check('클라이언트가 409 충돌을 받은 뒤 자동으로 200 재저장', putLogs.some(x => x.status === 409) && putLogs.some(x => x.status === 200), JSON.stringify(putLogs))
+    const sAfter = await (await fetch(base + '/api/state')).json()
+    check('KAT 전화 예약이 사라지지 않고 설정 수정과 함께 살아남음', sAfter.state.book.some(b => b.id === phoneRes.reservationId && b.name === '동시전화손님') && sAfter.state.menu === '들깨 칼국수 12,000원, 수육 한 접시 26,000원, 만두 9,000원', JSON.stringify({ book: sAfter.state.book.some(b => b.id === phoneRes.reservationId), menu: sAfter.state.menu }))
+    check('KAT 통화 기록도 함께 보존', sAfter.state.calls.some(c => c.katCallId === 'ch-race-ui'))
+    check('클라이언트 db에도 전화 예약·통화·설정 수정이 모두 반영', vm.runInContext(`db.book.some(b=>b.name==='동시전화손님') && db.calls.some(c=>c.katCallId==='ch-race-ui') && db.menu.includes('12,000원')`, ctx))
+    check('serverRev가 최신 서버 revision과 일치', vm.runInContext('serverRev', ctx) === sAfter.revision, `${vm.runInContext('serverRev', ctx)} vs ${sAfter.revision}`)
+  }
+
+  console.log('\n[UI-5c] 웹 UI에서 KAT 예약을 수정(대기→확정)하면 서버에 그대로 반영')
+  {
+    const waiting = await (await fetch(base + '/api/kat/create-reservation', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: '승인대기손님', phone: '010-7777-0000', date: tomorrow, time: '17:00', num: 2, note: '창가 부탁' }),
+    })).json()
+    await vm.runInContext('pollState()', ctx)
+    await sleep(100)
+    const idx = vm.runInContext(`db.book.findIndex(b=>b.id==='${waiting.reservationId}')`, ctx)
+    check('KAT 대기 예약이 클라이언트 db에 반영', idx >= 0 && vm.runInContext(`db.book[${idx}].status`, ctx) === '대기')
+    vm.runInContext(`db.book[${idx}].status='확정'; delete db.book[${idx}].staffReason; db.book[${idx}].updatedAt=new Date().toISOString(); save()`, ctx)
+    await sleep(900)
+    const s = await (await fetch(base + '/api/state')).json()
+    check('웹에서 바꾼 KAT 예약 상태(확정)가 서버에 반영', s.state.book.find(x => x.id === waiting.reservationId)?.status === '확정')
+  }
 
   console.log('\n[UI-6] 예약 상세 모달에 연락처 표시 + KAT 대기 예약의 직원 확인 표시')
   const pending = await (await fetch(base + '/api/kat/create-reservation', {

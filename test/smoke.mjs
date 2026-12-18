@@ -284,6 +284,88 @@ try {
     check('빈 data 시험 웹훅도 200', testEmpty.status === 200 && testEmpty.json.ok === true)
   }
 
+  console.log('\n[7b] 웹 저장 ↔ KAT 전화 동시 저장 충돌 방지 (baseRevision·409·안전 병합)')
+  {
+    // 1) 웹이 revision R을 읽은 뒤 KAT 전화 예약이 들어와 서버 revision이 R+1이 된 상황
+    const before = (await req(srv.base, 'GET', '/api/state')).json
+    const baseRev = before.revision
+    const staleState = JSON.parse(JSON.stringify(before.state))
+    staleState.menu = '들깨 칼국수 12,000원, 수육 한 접시 26,000원'
+    const katPhone = await req(srv.base, 'POST', '/api/kat/create-reservation', {
+      headers: { 'X-Zerocall-Call-Id': 'ch-race-1' },
+      body: { name: '전화예약손님', phone: '010-9090-1010', date: dayAfter, time: '12:30', num: 2 },
+    })
+    check('그 사이 KAT 전화 예약이 들어와 revision 증가', katPhone.status === 201 && !!katPhone.json.reservationId, katPhone.text)
+    const mid = (await req(srv.base, 'GET', '/api/state')).json
+    check('서버 revision이 웹이 읽은 기준보다 커짐', mid.revision > baseRev)
+
+    // 2) 웹이 낡은 baseRevision으로 PUT → 409 + 최신 상태(전화 예약 포함), 서버는 변경되지 않음
+    const conflict = await req(srv.base, 'PUT', '/api/state', { body: { state: staleState, baseRevision: baseRev } })
+    check('낡은 baseRevision 저장은 409 REVISION_CONFLICT', conflict.status === 409 && conflict.json.code === 'REVISION_CONFLICT', conflict.text.slice(0, 200))
+    check('409 응답에 최신 revision과 KAT 전화 예약이 담긴 최신 state 포함', conflict.json.revision === mid.revision && conflict.json.state.book.some(b => b.id === katPhone.json.reservationId))
+    check('409일 때 서버 상태는 수정되지 않음(메뉴 그대로)', conflict.json.state.menu !== '들깨 칼국수 12,000원, 수육 한 접시 26,000원' && (await req(srv.base, 'GET', '/api/state')).json.revision === mid.revision)
+
+    // 3) 클라이언트가 409의 최신 상태를 받아 자기 수정(menu)만 적용해 재저장 → 둘 다 살아남음
+    const merged = JSON.parse(JSON.stringify(conflict.json.state))
+    merged.menu = '들깨 칼국수 12,000원, 수육 한 접시 26,000원'
+    const retry = await req(srv.base, 'PUT', '/api/state', { body: { state: merged, baseRevision: conflict.json.revision } })
+    check('최신 상태 기준 재저장 200', retry.status === 200 && retry.json.revision === mid.revision + 1, retry.text.slice(0, 200))
+    const afterRetry = (await req(srv.base, 'GET', '/api/state')).json.state
+    check('KAT 전화 예약과 웹 설정 수정이 둘 다 살아남음', afterRetry.book.some(b => b.id === katPhone.json.reservationId) && afterRetry.menu === '들깨 칼국수 12,000원, 수육 한 접시 26,000원')
+
+    // 4) If-Match 헤더로도 같은 보호 동작
+    const revNow = (await req(srv.base, 'GET', '/api/state')).json.revision
+    const staleIfMatch = await req(srv.base, 'PUT', '/api/state', { body: { state: afterRetry }, headers: { 'If-Match': `"${revNow - 1}"` } })
+    check('낡은 If-Match 헤더는 409', staleIfMatch.status === 409 && staleIfMatch.json.code === 'REVISION_CONFLICT')
+    const okIfMatch = await req(srv.base, 'PUT', '/api/state', { body: { state: JSON.parse(JSON.stringify(afterRetry)) }, headers: { 'If-Match': `"${revNow}"` } })
+    check('현재 revision If-Match는 200', okIfMatch.status === 200 && okIfMatch.json.revision === revNow + 1)
+
+    // 5) 하위 호환: baseRevision 없는 레거시 PUT은 서버의 KAT 예약·통화를 보존하며 병합
+    const legacyBase = (await req(srv.base, 'GET', '/api/state')).json.state
+    const legacyStale = JSON.parse(JSON.stringify(legacyBase))
+    const katLegacy = await req(srv.base, 'POST', '/api/kat/create-reservation', {
+      headers: { 'X-Zerocall-Call-Id': 'ch-race-2' },
+      body: { name: '레거시확인손님', phone: '010-3030-4040', date: dayAfter, time: '13:30', num: 2 },
+    })
+    legacyStale.orders.push({ id: 8801, name: '레거시포장', items: [{ item: '만두', num: 1 }], date: tomorrow, time: '15:00', stage: 0, note: '' })
+    legacyStale.menu = '들깨 칼국수 11,000원'
+    const legacyPut = await req(srv.base, 'PUT', '/api/state', { body: { state: legacyStale } })
+    check('baseRevision 없는 레거시 PUT도 200(하위 호환)', legacyPut.status === 200, legacyPut.text.slice(0, 200))
+    const legacyState = legacyPut.json.state
+    check('레거시 PUT: 서버에만 있던 KAT 전화 예약·통화 기록 보존', legacyState.book.some(b => b.id === katLegacy.json.reservationId) && legacyState.calls.some(c => c.katCallId === 'ch-call-001') && legacyState.calls.some(c => c.katCallId === 'ch-call-002'))
+    check('레거시 PUT: 웹이 추가한 주문·설정 수정은 반영', legacyState.orders.some(o => o.id === 8801) && legacyState.menu === '들깨 칼국수 11,000원')
+    check('레거시 PUT: katCallId 예약(통화손님)의 예약자 정보도 그대로', legacyState.book.some(b => b.name === '통화손님' && b.katCallId === 'ch-call-002'))
+
+    // 6) 기준 revision이 같으면 웹 UI에서 KAT 예약을 수정(취소)한 것이 의도대로 반영된다
+    const cur = (await req(srv.base, 'GET', '/api/state')).json
+    const edited = JSON.parse(JSON.stringify(cur.state))
+    const target = edited.book.find(b => b.id === katLegacy.json.reservationId)
+    target.status = '취소'; target.cancelledAt = new Date().toISOString(); target.updatedAt = new Date().toISOString()
+    const editPut = await req(srv.base, 'PUT', '/api/state', { body: { state: edited, baseRevision: cur.revision } })
+    check('baseRevision 일치 시 웹의 KAT 예약 수정(취소) 반영', editPut.status === 200 && editPut.json.state.book.find(b => b.id === katLegacy.json.reservationId)?.status === '취소')
+
+    // 7) baseRevision 형식 오류는 400
+    const badBase = await req(srv.base, 'PUT', '/api/state', { body: { state: edited, baseRevision: 'abc' } })
+    check('baseRevision 형식 오류는 400', badBase.status === 400)
+
+    // 8) 서버의 통화 웹훅 갱신이 웹의 낡은 스냅샷으로 덮이지 않는다(레거시 병합에서 통화 내용은 서버 우선, 웹 확인 플래그만 반영)
+    const callSnap = (await req(srv.base, 'GET', '/api/state')).json.state
+    const staleCallState = JSON.parse(JSON.stringify(callSnap))
+    const c1 = staleCallState.calls.find(c => c.katCallId === 'ch-call-001')
+    c1.recordingStatus = 'OLD'; c1.updatedAt = '2000-01-01T00:00:00.000Z'; c1.receivedAt = '2000-01-01T00:00:00.000Z'
+    c1.follow = !c1.follow; c1.flagsAt = new Date(Date.now() + 5000).toISOString()
+    const flagPut = await req(srv.base, 'PUT', '/api/state', { body: { state: staleCallState } })
+    const afterFlag = flagPut.json.state.calls.find(c => c.katCallId === 'ch-call-001')
+    check('레거시 병합: 웹이 바꾼 통화 확인 플래그(follow)는 반영, 웹훅 내용(recordingStatus)은 서버 값 유지', flagPut.status === 200 && afterFlag.follow === c1.follow && afterFlag.recordingStatus === 'COMPLETED', JSON.stringify({ follow: afterFlag.follow, rs: afterFlag.recordingStatus }))
+
+    // 9) 레거시 PUT이라도 삭제 의사(deleted)를 명시하면 그 항목만 삭제 반영
+    const delBase = (await req(srv.base, 'GET', '/api/state')).json.state
+    const delSnap = JSON.parse(JSON.stringify(delBase))
+    const delTarget = delSnap.book.find(b => b.id === katPhone.json.reservationId)
+    const delPut = await req(srv.base, 'PUT', '/api/state', { body: { state: delSnap, deleted: { bookIds: [delTarget.id] } } })
+    check('레거시 병합: 삭제 의사(deleted.bookIds)를 명시한 예약만 삭제 반영, 나머지 KAT 예약은 보존', delPut.status === 200 && !delPut.json.state.book.some(b => b.id === delTarget.id) && delPut.json.state.book.some(b => b.id === katLegacy.json.reservationId))
+  }
+
   console.log('\n[8] GET /api/calls · PATCH /api/calls')
   {
     const calls = await req(srv.base, 'GET', '/api/calls?limit=10')

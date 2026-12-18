@@ -38,7 +38,7 @@ npm start          # http://127.0.0.1:8787
 ```
 
 - 브라우저에서 `http://127.0.0.1:8787` 열기 → 헤더에 **KAT 연동 · 실시간 동기화** 표시 확인
-- 자동 테스트: `npm test` (`test/smoke.mjs` 62개 + `test/ui-sync.mjs` 21개)
+- 자동 테스트: `npm test` (`test/smoke.mjs` 86개 + `test/ui-sync.mjs` 37개 + `test/setup-kat.mock.mjs` 8개)
 - 헬스 체크: `curl http://127.0.0.1:8787/api/health`
 
 ### 환경변수
@@ -232,7 +232,7 @@ sudo certbot --nginx -d api.example.kr
 | --- | --- |
 | `GET /api/health` | 상태, 저장소 종류(`json`/`postgres`), revision, KAT 보안 설정 여부 |
 | `GET /api/state` | UI가 쓰는 전체 상태(매장·테이블·예약·통화·주문·설정) + `revision` |
-| `PUT /api/state` | 브라우저 저장. `{state, baseRevision}`. 첫 저장은 서버 시드를 대체(로컬 마이그레이션), 이후에는 KAT이 만든 예약·통화를 잃지 않게 병합 |
+| `PUT /api/state` | 브라우저 저장. `{state, baseRevision}`(또는 `If-Match` 헤더). `baseRevision`이 서버 revision과 다르면 — 그 사이 KAT 전화 예약/통화 웹훅이나 다른 탭 저장이 들어옴 — **아무것도 덮어쓰지 않고 `409 REVISION_CONFLICT` + 최신 `state`·`revision`을 반환**한다. 브라우저는 최신 상태와 3-way 병합 후 재시도한다. `baseRevision`이 같으면 의도한 수정·취소를 그대로 반영. 첫 저장(`baseRevision: 0`, 서버 시드가 손대지 않은 경우)은 시드를 대체(로컬 마이그레이션). `baseRevision`이 생략된 레거시 호출은 서버에만 있는 KAT 예약·통화를 보존하며 안전 병합(삭제는 `deleted: {bookIds,callIds,orderIds}`로 명시) | 
 | `GET /api/reservations?date=&all=1&status=` | 예약 목록(기본은 취소/노쇼/퇴점 제외) |
 | `POST /api/reservations` | 예약 수동 생성 `{name, phone?, date, time, num, note?, ids?, src?}` |
 | `GET /api/reservations/:id` | 예약 상세 |

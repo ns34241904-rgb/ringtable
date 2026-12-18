@@ -8,7 +8,11 @@ function cleanLegacyDemo(d){if(!d||typeof d!=='object')return d
  for(const k of ['hello','voice','mode','from','to','delay','enabled'])delete d[k]
  return d}
 let db=cleanLegacyDemo(JSON.parse(localStorage.getItem('callseat1')||'null'))||{shop:'소담식당',open:'11:00',close:'21:00',capacity:12,menu:'들깨 칼국수 11,000원, 수육 한 접시 25,000원, 만두 8,000원',parking:'건물 지하에 2시간 무료로 주차하실 수 있습니다.',location:'소담역 2번 출구에서 도보 3분, 소담빌딩 1층입니다.',auto:true,book:[],calls:[],orders:[]}
-let serverRev=0,serverOnline=false,applyingRemote=false,pushTimer=null,pushing=false,pushAgain=false
+const hadStoredState=!!localStorage.getItem('callseat1')
+function loadSavedBase(){try{const b=JSON.parse(localStorage.getItem('callseat1_base')||'null');if(b&&b.state&&Number.isFinite(Number(b.revision)))return {revision:Number(b.revision),state:b.state}}catch{}return null}
+const savedBase=loadSavedBase()
+let serverRev=0,serverOnline=false,applyingRemote=false,pushTimer=null,pushing=false,pushAgain=false,baseState=savedBase?savedBase.state:null,savedBaseRev=savedBase?savedBase.revision:null,syncReady=false
+function saveBase(){try{if(baseState&&savedBaseRev!==null)localStorage.setItem('callseat1_base',JSON.stringify({revision:savedBaseRev,state:baseState}));else if(!baseState)localStorage.removeItem('callseat1_base')}catch{}}
 function saveLocal(){try{localStorage.setItem('callseat1',JSON.stringify(db))}catch{alert('이 브라우저에는 저장할 수 없습니다.')}}
 function localId(prefix){return prefix+Date.now().toString(36)+Math.random().toString(36).slice(2,6)}
 function ensureLocalIds(){db.book??=[];db.calls??=[];db.orders??=[];db.seq??={bk:0,call:0}
@@ -21,25 +25,164 @@ function phoneText(p){const s=String(p||'').replace(/\D/g,'');return s.length===
 function adoptServerAdditions(s){if(!s)return false;let changed=false
  const cur=new Map(db.book.map((b,i)=>[b.id,i]))
  for(const sb of (s.book||[])){const i=cur.get(sb.id);if(i===undefined){db.book.push(sb);changed=true}else{const lb=db.book[i];if(sb.serverTouchedAt&&(!lb.serverTouchedAt||String(sb.serverTouchedAt)>String(lb.serverTouchedAt))){db.book[i]=sb;changed=true}}}
- const have=new Set(db.calls.map(c=>c.id));const missing=(s.calls||[]).filter(c=>!have.has(c.id));if(missing.length){db.calls=missing.concat(db.calls).sort((a,b)=>Number(b.ts||0)-Number(a.ts||0));changed=true}
+ for(const sc of (s.calls||[])){const i=db.calls.findIndex(c=>c.id===sc.id)
+  if(i<0){db.calls.push(sc);changed=true}
+  else{const lc=db.calls[i],lt=String(lc.updatedAt||lc.receivedAt||''),st=String(sc.updatedAt||sc.receivedAt||'')
+   if(st>lt&&!(lc.flagsAt&&String(lc.flagsAt)>String(sc.flagsAt||st))){db.calls[i]={...lc,...sc};changed=true}}}
+ if(changed)db.calls.sort((a,b)=>Number(b.ts||0)-Number(a.ts||0))
  for(const so of (s.orders||[])){if(!db.orders.some(o=>o.id===so.id)){db.orders.push(so);changed=true}}
  if(changed)saveLocal()
  return changed}
+
+// ---- 3-way 동시 저장 병합: baseState(마지막으로 서버와 합의한 상태) / db(로컬 편집) / 서버 최신 상태 ----
+function cloneState(s){return s===undefined?undefined:JSON.parse(JSON.stringify(s))}
+function sameJSON(a,b){return JSON.stringify(a)===JSON.stringify(b)}
+function isPlainObj(v){return !!v&&typeof v==='object'&&!Array.isArray(v)}
+function byIdMap(arr){const m=new Map();for(const x of (arr||[])){if(x&&x.id!==undefined&&x.id!==null)m.set(String(x.id),x)}return m}
+function mergeValue3(b,l,r){
+ if(sameJSON(l,r))return r===undefined?undefined:cloneState(r)
+ const lSameB=sameJSON(l,b),rSameB=sameJSON(r,b)
+ if(lSameB&&!rSameB)return r===undefined?undefined:cloneState(r)
+ if(rSameB&&!lSameB)return l===undefined?undefined:cloneState(l)
+ if(isPlainObj(l)&&isPlainObj(r)){
+  const out={},keys=new Set([...Object.keys(isPlainObj(b)?b:{}),...Object.keys(l),...Object.keys(r)])
+  for(const k of keys){const v=mergeValue3(isPlainObj(b)?b[k]:undefined,l[k],r[k]);if(v!==undefined)out[k]=v}
+  return out
+ }
+ return r===undefined?(l===undefined?undefined:cloneState(l)):cloneState(r)
+}
+function mergeKeyed3(baseArr,localArr,remoteArr){
+ const bm=byIdMap(baseArr),lm=byIdMap(localArr),rm=byIdMap(remoteArr),merged=new Map()
+ const keys=new Set([...bm.keys(),...lm.keys(),...rm.keys()])
+ for(const k of keys){
+  const b=bm.get(k),l=lm.get(k),r=rm.get(k)
+  if(l&&!r){if(!b||!sameJSON(l,b))merged.set(k,cloneState(l))}
+  else if(!l&&r){if(!b||!sameJSON(r,b))merged.set(k,cloneState(r))}
+  else if(l&&r){merged.set(k,b?mergeValue3(b,l,r):mergeValue3({},l,r))}
+ }
+ const out=[],seen=new Set()
+ for(const x of (remoteArr||[])){const k=String(x?.id);if(merged.has(k)&&!seen.has(k)){out.push(merged.get(k));seen.add(k)}}
+ for(const x of (localArr||[])){const k=String(x?.id);if(merged.has(k)&&!seen.has(k)){out.push(merged.get(k));seen.add(k)}}
+ for(const [k,v] of merged){if(!seen.has(k)){out.push(v);seen.add(k)}}
+ return out
+}
+function mergeStates3(base,local,remote){
+ base=base||{};local=local||{};remote=remote||{}
+ const out={},keys=new Set([...Object.keys(base),...Object.keys(local),...Object.keys(remote)])
+ const special=new Set(['book','calls','orders','tables','katEvents','pendingRecordings','idempotency','seq','meta'])
+ for(const k of keys){if(special.has(k))continue;const v=mergeValue3(base[k],local[k],remote[k]);if(v!==undefined)out[k]=v}
+ out.book=mergeKeyed3(base.book,local.book,remote.book)
+ out.calls=mergeKeyed3(base.calls,local.calls,remote.calls)
+ const tsOf=c=>Number(c.ts)||Date.parse((c.date||'')+'T'+(c.time||'00:00')+':00+09:00')||0
+ out.calls.sort((a,b)=>tsOf(b)-tsOf(a))
+ const baseOrders=byIdMap(base.orders),remoteOrders=byIdMap(remote.orders)
+ const localNewOrders=(local.orders||[]).filter(o=>o&&!baseOrders.has(String(o.id))&&!remoteOrders.has(String(o.id)))
+ const mergedOrders=mergeKeyed3(base.orders,local.orders,remote.orders)
+ const newOrderIds=new Set(localNewOrders.map(o=>String(o.id)))
+ out.orders=localNewOrders.map(cloneState).concat(mergedOrders.filter(o=>!newOrderIds.has(String(o.id))))
+ out.tables=mergeKeyed3(base.tables,local.tables,remote.tables)
+ if(!out.tables.length)out.tables=cloneState(remote.tables||local.tables||[])
+ out.meta=mergeValue3(base.meta||{},local.meta||{},remote.meta||{})||{}
+ const bs=base.seq||{},ls=local.seq||{},rs=remote.seq||{}
+ out.seq={...rs,...ls,bk:Math.max(Number(bs.bk||0),Number(ls.bk||0),Number(rs.bk||0)),call:Math.max(Number(bs.call||0),Number(ls.call||0),Number(rs.call||0))}
+ const evSeen=new Set(),evs=[]
+ for(const e of [...(remote.katEvents||[]),...(local.katEvents||[])]){const k=e?.eventId||JSON.stringify(e);if(evSeen.has(k))continue;evSeen.add(k);evs.push(cloneState(e))}
+ out.katEvents=evs.slice(0,50)
+ out.pendingRecordings=mergeValue3(base.pendingRecordings||{},local.pendingRecordings||{},remote.pendingRecordings||{})||{}
+ out.idempotency=mergeValue3(base.idempotency||{},local.idempotency||{},remote.idempotency||{})||{}
+ return out
+}
+function mergeFirstSync(local,remote){
+ const out=cloneState(remote||{})
+ for(const k of Object.keys(local||{})){
+  if(['book','calls','orders','tables','katEvents','pendingRecordings','idempotency','seq','meta'].includes(k))continue
+  out[k]=cloneState(local[k])
+ }
+ out.tables=cloneState((local.tables&&local.tables.length)?local.tables:(remote?.tables||[]))
+ const union=(larr,rarr)=>{const seen=new Set((rarr||[]).map(x=>String(x?.id)));return [...cloneState(rarr||[]),...cloneState((larr||[]).filter(x=>x&&!seen.has(String(x.id))))]}
+ out.book=union(local.book,remote?.book)
+ out.calls=union(local.calls,remote?.calls).sort((a,b)=>Number(b.ts||0)-Number(a.ts||0))
+ const rOrders=cloneState(remote?.orders||[]),rIds=new Set(rOrders.map(o=>String(o.id)))
+ out.orders=cloneState((local.orders||[]).filter(o=>o&&!rIds.has(String(o.id)))).concat(rOrders)
+ out.meta={...(remote?.meta||{}),...(local?.meta||{})}
+ const lseq=local.seq||{},rseq=remote?.seq||{}
+ out.seq={bk:Math.max(Number(lseq.bk||0),Number(rseq.bk||0)),call:Math.max(Number(lseq.call||0),Number(rseq.call||0))}
+ out.katEvents=cloneState(remote?.katEvents||[])
+ out.pendingRecordings=cloneState(remote?.pendingRecordings||{})
+ out.idempotency=cloneState(remote?.idempotency||{})
+ return out
+}
+function commitBase(s){baseState=s?cloneState(s):null;savedBaseRev=serverRev;saveBase()}
+function mergeServerState(s,rev){
+ if(!s||typeof s!=='object')return false
+ applyingRemote=true
+ const remote=cloneState(s);remote.orders??=[];remote.book??=[];remote.calls??=[];if(!remote.tables)remote.tables=cloneState(db.tables)
+ db=baseState?mergeStates3(baseState,db,remote):mergeFirstSync(db,remote)
+ db.orders??=[];db.book??=[];db.calls??=[];if(!db.tables)db.tables=cloneState(remote.tables||[])
+ ensureLocalIds()
+ if(rev!==undefined&&rev!==null)serverRev=Number(rev)
+ baseState=remote;savedBaseRev=serverRev;saveBase()
+ saveLocal()
+ applyingRemote=false
+ return true
+}
 async function pushState(){if(pushing){pushAgain=true;return}pushing=true
- try{ensureLocalIds();const res=await fetch('/api/state',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({state:db,baseRevision:serverRev})})
-  if(!res.ok)throw 0;const j=await res.json();serverRev=j.revision;if(!serverOnline){serverOnline=true;render(page)}if(j.state)adoptServerAdditions(j.state)}
- catch{saveLocal();if(serverOnline){serverOnline=false;render(page)}}
- finally{pushing=false;if(pushAgain){pushAgain=false;schedulePush()}}}
-function replaceWithServerState(s){if(!s||typeof s!=='object')return;applyingRemote=true;s.orders??=[];s.book??=[];s.calls??=[];if(!s.tables)s.tables=db.tables;db=s;ensureLocalIds();saveLocal();applyingRemote=false}
+ let retryLater=false,netError=false
+ try{
+  if(!syncReady){retryLater=true;return}
+  let done=false
+  for(let attempt=0;attempt<6;attempt++){
+   ensureLocalIds()
+   let res
+   try{res=await fetch('/api/state',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({state:db,baseRevision:serverRev})})}
+   catch{netError=true;break}
+   if(res.status===409){
+    let j=null;try{j=await res.json()}catch{}
+    if(j&&j.state){mergeServerState(j.state,j.revision);if(!serverOnline){serverOnline=true;render(page)};retryLater=true;continue}
+    netError=true;break
+   }
+   if(!res.ok){netError=true;break}
+   const j=await res.json();serverRev=Number(j.revision||serverRev)
+   if(!serverOnline){serverOnline=true;render(page)}
+   if(j.state){adoptServerAdditions(j.state);commitBase(j.state)}else commitBase(db)
+   retryLater=false;done=true;break
+  }
+  if(!done&&!netError)retryLater=true
+  if(netError&&serverOnline){serverOnline=false;render(page)}
+ }catch{saveLocal();if(serverOnline){serverOnline=false;render(page)}}
+ finally{pushing=false;if(pushAgain||retryLater){pushAgain=false;schedulePush()}}
+}
+function replaceWithServerState(s){if(!s||typeof s!=='object')return;applyingRemote=true;s.orders??=[];s.book??=[];s.calls??=[];if(!s.tables)s.tables=db.tables;db=s;ensureLocalIds();baseState=cloneState(db);savedBaseRev=serverRev;saveBase();saveLocal();applyingRemote=false}
 function serverBusyUI(){return modal.open||arranging||pushTimer||pushing||/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName||'')}
 async function loadServerState(){try{const res=await fetch('/api/state',{cache:'no-store'});if(!res.ok)throw 0;const j=await res.json()
  const was=serverOnline;serverOnline=true;serverRev=Number(j.revision||0)
- if(!j.state||!j.state.meta?.initializedByClient){ensureLocalIds();const put=await fetch('/api/state',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({state:db,baseRevision:0})});if(put.ok){const pj=await put.json();serverRev=pj.revision;if(pj.state)replaceWithServerState(pj.state)}}
- else replaceWithServerState(j.state)
+ if(!j.state||!j.state.meta?.initializedByClient){
+  ensureLocalIds()
+  const put=await fetch('/api/state',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({state:db,baseRevision:0})})
+  if(put.ok){const pj=await put.json();serverRev=Number(pj.revision||serverRev);if(pj.state)replaceWithServerState(pj.state);else commitBase(db)}
+  else if(put.status===409){
+   const pj=await put.json().catch(()=>null)
+   if(pj&&pj.state){
+    serverRev=Number(pj.revision||serverRev)
+    if(hadStoredState){applyingRemote=true;db=mergeFirstSync(db,pj.state);ensureLocalIds();baseState=cloneState(pj.state);savedBaseRev=serverRev;saveBase();saveLocal();applyingRemote=false}
+    else replaceWithServerState(pj.state)
+    syncReady=true
+    await pushState()
+   }
+  }
+  syncReady=true
+ }else if(baseState&&savedBaseRev!==null&&savedBaseRev<=serverRev&&!sameJSON(db,baseState)){
+  if(savedBaseRev===serverRev){schedulePush()}
+  else{mergeServerState(j.state,serverRev);schedulePush()}
+ }else replaceWithServerState(j.state)
+ syncReady=true
  if(!was)render(page)
- }catch{serverOnline=false;render(page)}}
+ }catch{serverOnline=false;syncReady=true;render(page)}}
 async function pollState(){if(!serverOnline){loadServerState();return}if(serverBusyUI())return
- try{const res=await fetch('/api/state',{cache:'no-store'});if(!res.ok)throw 0;const j=await res.json();if(j.revision>serverRev){serverRev=j.revision;replaceWithServerState(j.state);render(page)}}
+ try{const res=await fetch('/api/state',{cache:'no-store'});if(!res.ok)throw 0;const j=await res.json();if(Number(j.revision)>serverRev){
+  const hasLocal=baseState&&!sameJSON(db,baseState)
+  if(hasLocal){mergeServerState(j.state,j.revision);schedulePush()}else{serverRev=Number(j.revision);replaceWithServerState(j.state)}
+  render(page)}}
  catch{if(serverOnline){serverOnline=false;render(page)}}}
 let page=0,selected=day()
 const titles=['대시보드','예약 관리','통화 기록','매장 정보','응대 설정','매장 배치도','시간별 현황','고객 관리'],btn=(t,f,c='outline')=>`<button type="button" class="${c}" onclick="${f}">${t}</button>`,tag=(t,c='')=>`<span class="tag ${c}">${t}</span>`,empty=t=>'<div class="empty">'+t+'</div>',line=(a,b)=>'<div class="line">'+a+b+'</div>'
@@ -49,7 +192,7 @@ function calls(limit){return db.calls.slice(0,limit).map(callRow).join('')||empt
 function callRow(c,i){return btn('<i class="avatar">'+icon(0)+'</i><div class="grow">'+esc(c.title)+'<small>'+esc(c.summary)+'</small></div>'+(c.follow?tag('확인 필요'):'')+'<time>'+(c.date===day()?'':c.date.slice(5)+' ')+c.time+'</time>','historyView('+i+')','row')}
 function show(t,s){modal.innerHTML=line('<h2>'+t+'</h2>','<button aria-label="닫기" onclick="modal.close()">'+icon(7)+'</button>')+s;if(!modal.open)modal.showModal()}
 function historyView(i){let c=db.calls[i],bi=bookingIndex(c);show(esc(c.title),'<small>'+c.date+' · '+c.time+(c.katCallId?' · KAT 통화'+(c.duration?' · '+Math.round(c.duration)+'초':''):'')+'</small><p class="long">'+esc(c.summary)+'</p>'+(c.logs?.length?'<div class="chat">'+bubbles(c.logs)+'</div>':'<small>통화 요약</small>')+(c.localRecording?'<audio controls style="width:100%" src="'+esc(c.localRecording)+'"></audio>':c.recordings?.ai?.url?'<small>녹음 링크(1시간 만료): <a href="'+esc(c.recordings.ai.url)+'" target="_blank" rel="noreferrer">열기</a></small>':'')+(c.orderId?btn('주문서 보기','orderDetail('+c.orderId+')'):'')+(c.review&&bi>=0?btn('예약 요청 확인','edit('+bi+')','primary'):btn(c.follow?'확인 완료':'확인 필요로 표시','flag('+i+')')))}
-function flag(i){db.calls[i].follow=!db.calls[i].follow;save();modal.close();render(page)}
+function flag(i){db.calls[i].follow=!db.calls[i].follow;db.calls[i].flagsAt=new Date().toISOString();save();modal.close();render(page)}
 function field(k,l,v,type='text',attr=''){return '<label>'+l+(type==='area'?'<textarea required maxlength="500" rows="3" name="'+k+'">'+esc(v)+'</textarea>':'<input required maxlength="60" type="'+type+'" name="'+k+'" value="'+esc(v)+'" '+attr+'>')+'</label>'}
 function selectDate(d){selected=d;render(1)}
 function calendar(){let d=new Date(selected+'T12:00'),m=d.getMonth(),y=d.getFullYear();return line(btn('이전','selectDate(\''+key(new Date(y,m-1,1))+'\')'),'<b>'+y+'년 '+(m+1)+'월</b>',btn('다음','selectDate(\''+key(new Date(y,m+1,1))+'\')'))+'<div class="cal">'+[...'일월화수목금토'].map(x=>'<small>'+x+'</small>').join('')+'<div></div>'.repeat(new Date(y,m,1).getDay())+Array.from({length:new Date(y,m+1,0).getDate()},(_,i)=>{let k=key(new Date(y,m,i+1)),a=books(k).length;return btn((i+1)+'<small>'+(a?a+'건':'&nbsp;')+'</small>',"selectDate('"+k+"')",k===selected?'primary':'')}).join('')+'</div>'}
@@ -87,7 +230,7 @@ function closeVisit(i,status){
 }
 function clearReview(i){
  const bid=db.book[i]?.id
- db.calls.filter(c=>((bid&&c.bookingId===bid)||bookingIndex(c)===i)&&c.review).forEach(c=>{c.review=false;c.follow=false})
+ db.calls.filter(c=>((bid&&c.bookingId===bid)||bookingIndex(c)===i)&&c.review).forEach(c=>{c.review=false;c.follow=false;c.flagsAt=new Date().toISOString()})
 }
 function arrivalBox(b,i){
  const elapsed=Math.floor((Date.now()-stamp(b))/60000)

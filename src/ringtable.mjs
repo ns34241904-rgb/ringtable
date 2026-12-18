@@ -721,6 +721,8 @@ export function recordCallCompleted(state, data, event, nowMs = Date.now()) {
     completedAt: data.completedAt || null,
     ts: started.ms || nowMs,
     receivedAt: new Date(nowMs).toISOString(),
+    updatedAt: new Date(nowMs).toISOString(),
+    flagsAt: new Date(nowMs).toISOString(),
   }
   if (matched) {
     call.booking = matchedIndex
@@ -751,6 +753,7 @@ export function recordRecordingEvent(state, data, eventType, nowMs = Date.now())
     if (payload.recordings) c.recordings = payload.recordings
     if (payload.downloadUrl) c.recordingDownloadUrl = payload.downloadUrl
     c.recordingStatus = status
+    c.updatedAt = new Date(nowMs).toISOString()
     return c
   }
   state.pendingRecordings[callHistoryId] = payload
@@ -777,35 +780,61 @@ export function logKatEvent(state, event, nowMs = Date.now()) {
   return item
 }
 
-// 전체 상태 병합: 로컬 저장(PUT /api/state)과 KAT이 동시에 바꾼 내용을 잃지 않게 한다.
-export function mergeStates(current, incoming) {
+// 전체 상태 병합: 로컬 저장(PUT /api/state)과 KAT(전화 도구·웹훅)이 동시에 바꾼 내용을 잃지 않게 한다.
+// baseRevision이 있는 정상 저장은 repo.replaceState가 revision 일치/409 충돌을 먼저 판정하고,
+// 이 함수는 ① baseRevision 없는 레거시 저장 ② 첫 브라우저 마이그레이션 병합에 쓰인다.
+// - 웹 스냅샷에서 빠진 서버 예약/통화는 삭제 의사(opts.deleted)가 명시되지 않은 한 보존한다.
+// - KAT이 더 최근에 생성/변경한 예약은 serverTouchedAt 비교로 서버 값을 유지한다.
+// - 통화는 웹 UI가 바꾸는 확인 플래그(follow/review)만 시각 비교로 반영하고 웹훅 내용은 서버 값을 유지한다.
+export function mergeStates(current, incoming, opts = {}) {
   if (!current) return ensureIds(incoming)
   const out = { ...incoming }
-  // 서버가 KAT 도구로 먼저 바꾼 예약(serverTouchedAt이 더 최신)은 서버 값을 유지한다.
+  const deletedBook = new Set((opts.deleted?.bookIds || []).map(String))
+  const deletedCalls = new Set((opts.deleted?.callIds || []).map(String))
+  const deletedOrders = new Set((opts.deleted?.orderIds || []).map(String))
+
   const curBook = Array.isArray(current.book) ? current.book : []
   const curById = new Map(curBook.map((b, i) => [b.id, { b, i }]))
-  const inBook = Array.isArray(incoming.book) ? incoming.book.slice() : []
+  const inBook = (Array.isArray(incoming.book) ? incoming.book.slice() : [])
+    .filter(b => !b?.id || !deletedBook.has(String(b.id)))
   const inIds = new Set(inBook.map(b => b.id).filter(Boolean))
   const mergedBook = inBook.map(b => {
     const c = curById.get(b.id)
-    if (c && c.b.serverTouchedAt && (!b.serverTouchedAt || String(c.b.serverTouchedAt) > String(b.serverTouchedAt))) return c.b
+    if (!c) return b
+    // 서버(KAT 전화/도구)가 웹 스냅샷보다 나중에 손댄 예약은 서버 값 유지
+    if (c.b.serverTouchedAt && (!b.serverTouchedAt || String(c.b.serverTouchedAt) > String(b.serverTouchedAt))) return c.b
     return b
   })
-  for (const b of curBook) if (b.id && !inIds.has(b.id)) mergedBook.push(b)
+  // 웹 스냅샷에 없는 서버 예약(KAT 전화로 들어온 예약 포함) 보존
+  for (const b of curBook) {
+    if (b.id && !inIds.has(b.id) && !deletedBook.has(String(b.id))) mergedBook.push(b)
+  }
   out.book = mergedBook
 
   const curCalls = Array.isArray(current.calls) ? current.calls : []
-  const inCalls = Array.isArray(incoming.calls) ? incoming.calls.slice() : []
-  const callIds = new Set(inCalls.map(c => c.id).filter(Boolean))
-  const mergedCalls = inCalls.concat(curCalls.filter(c => c.id && !callIds.has(c.id)))
+  const curCallsById = new Map(curCalls.filter(c => c.id).map(c => [c.id, c]))
+  const inCalls = (Array.isArray(incoming.calls) ? incoming.calls.slice() : [])
+    .filter(c => !c?.id || !deletedCalls.has(String(c.id)))
+  const seenCalls = new Set()
+  const mergedCalls = []
+  for (const ic of inCalls) {
+    const key = ic.id || null
+    if (key) seenCalls.add(key)
+    const cc = key ? curCallsById.get(key) : null
+    mergedCalls.push(cc ? mergeCallRecord(cc, ic) : ic)
+  }
+  for (const cc of curCalls) {
+    if (cc.id && !seenCalls.has(cc.id) && !deletedCalls.has(String(cc.id))) mergedCalls.push(cc)
+  }
   const tsOf = c => Number(c.ts) || (isYmd(c.date) && isHm(c.time) ? stamp(c.date, c.time) : 0)
   mergedCalls.sort((a, b) => tsOf(b) - tsOf(a))
   out.calls = mergedCalls
 
   const curOrders = Array.isArray(current.orders) ? current.orders : []
-  const inOrders = Array.isArray(incoming.orders) ? incoming.orders.slice() : []
+  const inOrders = (Array.isArray(incoming.orders) ? incoming.orders.slice() : [])
+    .filter(o => !o?.id || !deletedOrders.has(String(o.id)))
   const orderIds = new Set(inOrders.map(o => o.id))
-  out.orders = inOrders.concat(curOrders.filter(o => !orderIds.has(o.id)))
+  out.orders = inOrders.concat(curOrders.filter(o => !orderIds.has(o.id) && !deletedOrders.has(String(o.id))))
 
   const inSeq = incoming.seq || {}, curSeq = current.seq || {}
   out.seq = {
@@ -814,8 +843,42 @@ export function mergeStates(current, incoming) {
   }
   const curEvents = Array.isArray(current.katEvents) ? current.katEvents : []
   const inEvents = Array.isArray(incoming.katEvents) ? incoming.katEvents : []
-  const evIds = new Set(inEvents.map(e => e.eventId).filter(Boolean))
-  out.katEvents = inEvents.concat(curEvents.filter(e => e.eventId && !evIds.has(e.eventId))).slice(0, 50)
+  const evSeen = new Set()
+  out.katEvents = inEvents.concat(curEvents)
+    .filter(e => { const k = e.eventId || JSON.stringify(e); if (evSeen.has(k)) return false; evSeen.add(k); return true })
+    .slice(0, 50)
   out.pendingRecordings = { ...(current.pendingRecordings || {}), ...(incoming.pendingRecordings || {}) }
+  const inIdem = { ...(incoming.idempotency || {}) }
+  for (const [k, v] of Object.entries(current.idempotency || {})) {
+    if (!(k in inIdem)) inIdem[k] = v
+  }
+  const idemEntries = Object.entries(inIdem)
+  if (idemEntries.length > 100) {
+    idemEntries.sort((a, b) => (a[1]?.at || 0) - (b[1]?.at || 0))
+    for (const [k] of idemEntries.slice(0, idemEntries.length - 100)) delete inIdem[k]
+  }
+  out.idempotency = inIdem
   return ensureIds(out)
+}
+
+// 같은 통화의 서버(웹훅) 기록과 웹 스냅샷을 합친다.
+function mergeCallRecord(cur, inc) {
+  const curStamp = String(cur.updatedAt || cur.receivedAt || '')
+  const incStamp = String(inc.updatedAt || inc.receivedAt || '')
+  const merged = { ...cur, ...inc }
+  if (curStamp > incStamp) {
+    // 서버 웹훅이 이후에 갱신함 → 통화 내용은 서버 값 유지, 웹이 이후에 바꾼 확인 플래그만 반영
+    Object.assign(merged, cur)
+    const incFlags = String(inc.flagsAt || '')
+    if (incFlags && incFlags > String(cur.flagsAt || curStamp)) {
+      merged.follow = inc.follow
+      merged.review = inc.review
+      merged.flagsAt = inc.flagsAt
+    }
+  } else if (cur.flagsAt && String(cur.flagsAt) > String(inc.flagsAt || incStamp)) {
+    merged.follow = cur.follow
+    merged.review = cur.review
+    merged.flagsAt = cur.flagsAt
+  }
+  return merged
 }
