@@ -11,7 +11,7 @@
 ```bash
 npm install      # 선택(JSON 모드만 쓸 땐 없이도 됨, pg 포함)
 npm start        # http://127.0.0.1:8787
-npm test         # 스모크 62개 + UI 동기화 21개
+npm test         # 스모크 69개 + UI 동기화 26개 + KAT 설정 모의 8개
 ```
 
 - 배포·KAT 콘솔 등록·네이버클라우드 이전: [DEPLOY.md](DEPLOY.md)
@@ -29,7 +29,7 @@ ringtable-app/
 ├─ KAT_AGENT_PROMPT.md      # KAT 에이전트 지시문 v3
 ├─ src/
 │  ├─ time.mjs              # Asia/Seoul 날짜·시각 계산
-│  ├─ defaults.mjs          # 소담식당 기본 상태(테이블·예약 규칙·샘플)
+│  ├─ defaults.mjs          # 소담식당 기본 상태(테이블·예약 규칙, 샘플 예약·통화 없음)
 │  ├─ ringtable.mjs         # 도메인 로직(빈자리·자동배정·예약·웹훅 통화기록)
 │  ├─ store.mjs             # JsonStore / PgStore
 │  └─ repo.mjs              # 상태 캐시·쓰기 잠금·병합

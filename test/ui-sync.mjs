@@ -21,7 +21,7 @@ const tomorrow = (() => { const [y, m, d] = today.split('-').map(Number); return
 async function startServer(port, dataDir) {
   const child = spawn(process.execPath, ['server.mjs'], {
     cwd: ROOT,
-    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: dataDir, KAT_RECORDINGS_DOWNLOAD: 'false' },
+    env: { ...process.env, KAT_WEBHOOK_SECRET: '', KAT_TOOL_TOKEN: '', PORT: String(port), HOST: '127.0.0.1', DATA_DIR: dataDir, KAT_RECORDINGS_DOWNLOAD: 'false' },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   let log = ''
@@ -99,21 +99,32 @@ try {
   check('헤더에 KAT 연동 표시', getEl('header').innerHTML.includes('KAT 연동'), getEl('header').innerHTML)
   check('서버 상태로 db 채움(소담식당)', vm.runInContext('db.shop', ctx) === '소담식당')
   const srv0 = await (await fetch(base + '/api/state')).json()
-  check('첫 브라우저 저장으로 서버 상태 초기화(초기화 표시)', srv0.state.meta?.initializedByClient === true && srv0.state.book.length === 5)
+  check('첫 브라우저 저장으로 서버 상태 초기화(초기화 표시)', srv0.state.meta?.initializedByClient === true && srv0.state.book.length === 0 && srv0.state.calls.length === 0)
   check('로컬 저장소(callseat1)에도 저장', storage.has('callseat1') && JSON.parse(storage.get('callseat1')).shop === '소담식당')
   check('하단 안내가 서버 동기화 문구', getEl('section').innerHTML.includes('서버와 동기화 중'))
+  check('홈 배너: AI 전화 매니저 현황(070-5275-5951) + 통화·예약 바로가기', getEl('section').innerHTML.includes('AI 전화 매니저 가동 중') && getEl('section').innerHTML.includes('070-5275-5951') && getEl('section').innerHTML.includes('오늘 통화 기록') && getEl('section').innerHTML.includes('오늘 예약 확인') && !getEl('section').innerHTML.includes('전화 체험'))
+  check('대시보드에 샘플 예약·통화 없음', vm.runInContext('db.book.length === 0 && db.calls.length === 0', ctx))
+  vm.runInContext('render(4)', ctx)
+  const aiSettings = getEl('section').innerHTML
+  check('AI 응대 설정: 가상 전용 항목 제거 + KAT 콘솔 안내·예약 처리 설정만 유지', !aiSettings.includes('가상 전화 응대 방식') && !aiSettings.includes('혼잡 시작') && !aiSettings.includes('부재중 전환 시간') && !aiSettings.includes('응답 읽기') && aiSettings.includes('KAT Cloud 콘솔') && aiSettings.includes('예약 처리') && aiSettings.includes('070-5275-5951'))
+  vm.runInContext('render(8)', ctx)
+  check('포장 주문 화면에 가상 전화 걸기 버튼 없음', !getEl('section').innerHTML.includes('가상 전화 걸기') && !getEl('section').innerHTML.includes('start()'))
+  vm.runInContext('render(2)', ctx)
+  check('통화 기록 화면에 발신자 분류 체험 없음', !getEl('section').innerHTML.includes('발신자 분류 체험') && !getEl('section').innerHTML.includes('routeDemo'))
+  vm.runInContext('render(0)', ctx)
   await sleep(500) // 초기 save() 디바운스 푸시가 끝날 때까지
 
   console.log('\n[UI-2] KAT 예약 도구로 들어온 예약이 폴링 후 화면에 반영')
   const created = await (await fetch(base + '/api/kat/create-reservation', {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Zerocall-Call-Id': 'ch-ui-1' },
-    body: JSON.stringify({ name: 'UI반영손님', phone: '010-8888-9999', date: today, time: '14:00', num: 2 }),
+    body: JSON.stringify({ name: 'UI반영손님', phone: '010-8888-9999', date: tomorrow, time: '14:00', num: 2 }),
   })).json()
   check('서버에 KAT 예약 생성', created.status === '확정', JSON.stringify(created))
   await vm.runInContext('pollState()', ctx)
   await sleep(100)
   check('db.book 에 KAT 예약 추가', vm.runInContext('db.book.some(b=>b.name==="UI반영손님")', ctx))
-  check('화면(대시보드)에 예약 이름 표시', getEl('section').innerHTML.includes('UI반영손님'))
+  vm.runInContext(`selectDate('${tomorrow}')`, ctx)
+  check('예약 관리 화면에 예약 이름 표시', getEl('section').innerHTML.includes('UI반영손님'))
   check('pollState 가 revision 동기화', vm.runInContext('serverRev', ctx) >= 3, String(vm.runInContext('serverRev', ctx)))
 
   console.log('\n[UI-3] KAT 웹훅 통화 기록이 폴링 후 화면·상세에 반영')

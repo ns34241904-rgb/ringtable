@@ -20,7 +20,7 @@ function check(name, cond, detail = '') {
 async function startServer({ port, dataDir, env = {} }) {
   const child = spawn(process.execPath, ['server.mjs'], {
     cwd: ROOT,
-    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: dataDir, KAT_RECORDINGS_DOWNLOAD: 'false', ...env },
+    env: { ...process.env, KAT_WEBHOOK_SECRET: '', KAT_TOOL_TOKEN: '', PORT: String(port), HOST: '127.0.0.1', DATA_DIR: dataDir, KAT_RECORDINGS_DOWNLOAD: 'false', ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   let log = ''
@@ -62,6 +62,7 @@ async function req(base, method, urlPath, { body, headers = {} } = {}) {
 const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date())
 const ymdAdd = (ymd, n) => { const [y, m, d] = ymd.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10) }
 const tomorrow = ymdAdd(today, 1)
+const dayAfter = ymdAdd(today, 2)
 
 const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ringtable-smoke-'))
 const port = 18000 + Math.floor(Math.random() * 1000)
@@ -78,10 +79,15 @@ try {
     check('테이블 4개: 1·2번 2인 창가, 3·4번 4인 단독',
       st.tables.length === 4 && st.tables[0].seats === 2 && st.tables[0].group === '창가' && st.tables[1].group === '창가' && st.tables[2].seats === 4 && st.tables[2].group === '' && st.tables[3].group === '')
     check('기본 규칙: 11:00~21:00, 30분 간격, 90분 이용, 60일, 8명', st.open === '11:00' && st.close === '21:00' && st.interval === 30 && st.duration === 90 && st.period === 60 && st.party === 8)
+    check('초기 샘플 예약·통화·주문 없음(깨끗한 시작)', Array.isArray(st.book) && st.book.length === 0 && Array.isArray(st.calls) && st.calls.length === 0 && Array.isArray(st.orders) && st.orders.length === 0, JSON.stringify({ book: st.book?.length, calls: st.calls?.length, orders: st.orders?.length }))
+    check('가상 전용 설정 필드 없음', !('mode' in st) && !('voice' in st) && !('delay' in st) && !('hello' in st) && !('enabled' in st) && st.auto === true)
     const home = await req(srv.base, 'GET', '/')
     check('GET / UI HTML 200', home.status === 200 && home.text.includes('링테이블'))
     const app = await req(srv.base, 'GET', '/app.js')
     check('GET /app.js 서버 동기화 코드 포함', app.status === 200 && app.text.includes('/api/state') && app.text.includes('loadServerState'))
+    check('홈 배너: AI 전화 매니저 070-5275-5951 안내', app.text.includes('AI 전화 매니저 가동 중') && app.text.includes('070-5275-5951') && app.text.includes('오늘 통화 기록'))
+    check('가상 전화 체험·가상 전화 분류 코드 제거', !app.text.includes('전화 체험 시작') && !app.text.includes('가상 전화 걸기') && !app.text.includes('가상 통화') && !app.text.includes('routeDemo') && !app.text.includes('/voice-status'))
+    check('가상 전용 응대 설정 항목 제거', !app.text.includes('가상 전화 응대 방식') && !app.text.includes('혼잡 시작') && !app.text.includes('부재중 전환 시간') && !app.text.includes('응답 읽기'))
     const css = await req(srv.base, 'GET', '/add.css')
     check('GET /add.css 200', css.status === 200 && css.text.includes('.'))
   }
@@ -101,25 +107,29 @@ try {
 
   console.log('\n[3] KAT 도구 · 빈자리 조회')
   {
-    const a = await req(srv.base, 'POST', '/api/kat/check-availability', { body: { date: today, time: '18:00', num: 2 } })
-    check('오늘 18:00 2명: 조회 가능', a.status === 200 && a.json.available === true)
+    // 샘플 예약이 없으므로 테스트가 기준 예약(내일 17:30 · 4명 → 3번)을 직접 만든다
+    const blocker = await req(srv.base, 'POST', '/api/reservations', { body: { name: '기준손님', phone: '010-0000-0001', date: tomorrow, time: '17:30', num: 4 } })
+    check('기준 예약 생성(내일 17:30 4명 → 3번)', blocker.status === 201 && blocker.json.tables?.join(',') === '3번', blocker.text)
+
+    const a = await req(srv.base, 'POST', '/api/kat/check-availability', { body: { date: tomorrow, time: '18:00', num: 2 } })
+    check('내일 18:00 2명: 조회 가능', a.status === 200 && a.json.available === true)
     const t3 = a.json.tables?.find(t => t.id === 3)
     const t4 = a.json.tables?.find(t => t.id === 4)
-    check('3번(4인)은 17:30 이서준 예약과 겹쳐 불가, 4번은 가능', t3 && t3.available === false && t4 && t4.available === true)
+    check('3번(4인)은 17:30 기준 예약과 겹쳐 불가, 4번은 가능', t3 && t3.available === false && t4 && t4.available === true)
     check('창가 합석 1+2번(4석) 가능으로 반환', a.json.joinGroups?.[0]?.ids?.join(',') === '1,2' && a.json.joinGroups[0].available === true)
     check('2명 첫 배정 후보는 1번(2석)', a.json.assignable?.[0]?.ids?.join(',') === '1')
 
-    const b = await req(srv.base, 'POST', '/api/kat/check-availability', { body: { date: today, time: '18:00', num: 4 } })
+    const b = await req(srv.base, 'POST', '/api/kat/check-availability', { body: { date: tomorrow, time: '18:00', num: 4 } })
     const assignNames = (b.json.assignable || []).map(x => x.ids.join(','))
-    check('오늘 18:00 4명: 4번·1+2번만 가능(3번 제외)', b.json.available === true && assignNames.includes('4') && assignNames.includes('1,2') && !assignNames.includes('3'), JSON.stringify(assignNames))
+    check('내일 18:00 4명: 4번·1+2번만 가능(3번 제외)', b.json.available === true && assignNames.includes('4') && assignNames.includes('1,2') && !assignNames.includes('3'), JSON.stringify(assignNames))
 
-    const c = await req(srv.base, 'POST', '/api/kat/check-availability', { body: { date: today, time: '18:00', num: 5 } })
+    const c = await req(srv.base, 'POST', '/api/kat/check-availability', { body: { date: tomorrow, time: '18:00', num: 5 } })
     check('5명: 자동 배정 불가 + 직원 확인 필요 안내', c.json.available === false && c.json.requiresStaff === true && c.json.message.includes('직원 확인'))
 
-    const d = await req(srv.base, 'POST', '/api/kat/check-availability', { body: { date: today, time: '18:10', num: 2 } })
+    const d = await req(srv.base, 'POST', '/api/kat/check-availability', { body: { date: tomorrow, time: '18:10', num: 2 } })
     check('18:10: 30분 단위 아님 + 대체 시간 제시', d.status === 200 && d.json.valid === false && d.json.reason === 'align' && d.json.alternatives.length > 0)
 
-    const e = await req(srv.base, 'POST', '/api/kat/check-availability', { body: { date: today, time: '21:00', num: 2 } })
+    const e = await req(srv.base, 'POST', '/api/kat/check-availability', { body: { date: tomorrow, time: '21:00', num: 2 } })
     check('21:00: 영업시간/마지막 예약 아님', e.status === 200 && e.json.valid === false && e.json.reason === 'hours')
 
     const f = await req(srv.base, 'POST', '/api/kat/check-availability', { body: { date: ymdAdd(today, -1), time: '18:00', num: 2 } })
@@ -144,20 +154,22 @@ try {
     })
     check('같은 Idempotency-Key 재호출은 같은 예약 반환', h1b.status === 201 && h1b.json.reservationId === hong)
 
-    const k1 = await req(srv.base, 'POST', '/api/kat/create-reservation', { body: { name: '김철수', phone: '010-2222-3333', date: today, time: '18:00', num: 4 } })
-    check('오늘 18:00 4명 → 4번 확정', k1.status === 201 && k1.json.status === '확정' && k1.json.tables?.join(',') === '4번', k1.text)
-    const k2 = await req(srv.base, 'POST', '/api/kat/create-reservation', { body: { name: '이영희', phone: '010-3333-4444', date: today, time: '18:00', num: 4 } })
-    check('다음 4명 → 창가 1+2번 합석 확정', k2.status === 201 && k2.json.status === '확정' && k2.json.tables?.join(',') === '1번,2번', k2.text)
-    const k3 = await req(srv.base, 'POST', '/api/kat/create-reservation', { body: { name: '박민수', phone: '010-4444-5555', date: today, time: '18:00', num: 4 } })
-    check('세 번째 4명 → 409 자리 없음 + 대체 시간', k3.status === 409 && k3.json.alternatives?.length > 0, k3.text)
+    const k1 = await req(srv.base, 'POST', '/api/kat/create-reservation', { body: { name: '김철수', phone: '010-2222-3333', date: dayAfter, time: '18:00', num: 4 } })
+    check('모레 18:00 4명 → 3번 확정', k1.status === 201 && k1.json.status === '확정' && k1.json.tables?.join(',') === '3번', k1.text)
+    const k2 = await req(srv.base, 'POST', '/api/kat/create-reservation', { body: { name: '이영희', phone: '010-3333-4444', date: dayAfter, time: '18:00', num: 4 } })
+    check('다음 4명 → 4번 확정', k2.status === 201 && k2.json.status === '확정' && k2.json.tables?.join(',') === '4번', k2.text)
+    const k3 = await req(srv.base, 'POST', '/api/kat/create-reservation', { body: { name: '박민수', phone: '010-4444-5555', date: dayAfter, time: '18:00', num: 4 } })
+    check('세 번째 4명 → 창가 1+2번 합석 확정', k3.status === 201 && k3.json.status === '확정' && k3.json.tables?.join(',') === '1번,2번', k3.text)
+    const k4 = await req(srv.base, 'POST', '/api/kat/create-reservation', { body: { name: '조기철', phone: '010-4545-5555', date: dayAfter, time: '18:00', num: 4 } })
+    check('네 번째 4명 → 409 자리 없음 + 대체 시간', k4.status === 409 && k4.json.alternatives?.length > 0, k4.text)
 
     const big = await req(srv.base, 'POST', '/api/kat/create-reservation', { body: { name: '단체손님', phone: '010-5555-6666', date: tomorrow, time: '13:00', num: 5, note: '단체 모임' } })
     check('5명 → 직원 확인 대기(대기·미배정)', big.status === 201 && big.json.status === '대기' && big.json.tables.length === 0 && big.json.requiresStaff === true, big.text)
 
-    const noted = await req(srv.base, 'POST', '/api/kat/create-reservation', { body: { name: '창가손님', phone: '010-6666-7777', date: today, time: '15:00', num: 2, note: '창가 자리 부탁드려요' } })
+    const noted = await req(srv.base, 'POST', '/api/kat/create-reservation', { body: { name: '창가손님', phone: '010-6666-7777', date: dayAfter, time: '15:00', num: 2, note: '창가 자리 부탁드려요' } })
     check('요청사항 있는 예약 → 대기(직원 확인)', noted.status === 201 && noted.json.status === '대기' && noted.json.requiresStaff === true && noted.json.tables.length === 1, noted.text)
 
-    const noPhone = await req(srv.base, 'POST', '/api/kat/create-reservation', { body: { name: '번호없음', date: today, time: '15:00', num: 2 } })
+    const noPhone = await req(srv.base, 'POST', '/api/kat/create-reservation', { body: { name: '번호없음', date: dayAfter, time: '15:00', num: 2 } })
     check('연락처 없는 KAT 예약은 400', noPhone.status === 400)
 
     waitCallBooking = await req(srv.base, 'POST', '/api/kat/create-reservation', {
