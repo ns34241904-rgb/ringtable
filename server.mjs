@@ -12,7 +12,7 @@ import {
   cancelReservation, patchReservation, resolveBooking, findReservations,
   recordCallCompleted, recordRecordingEvent, logKatEvent, namesOf,
 } from './src/ringtable.mjs'
-import { kstDate, kstTime } from './src/time.mjs'
+import { kstDate, kstTime, dateTextKo, timeTextKo, peopleKo, nativeKo } from './src/time.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const UI_DIR = path.join(__dirname, 'ui')
@@ -316,8 +316,8 @@ async function handleCancelOrModify(req, res) {
       ok: true, found: true, count: reservations.length, multiple: reservations.length > 1,
       reservations,
       message: reservations.length > 1
-        ? `같은 조건의 예약이 ${reservations.length}건입니다. 날짜·시간을 확인해 주세요: ${reservations.map(r => `${r.date} ${r.time} ${r.num}명(${r.status})`).join(' / ')}`
-        : `${reservations[0].name}님의 예약을 찾았습니다: ${reservations[0].date} ${reservations[0].time} ${reservations[0].num}명 · ${reservations[0].status}.`,
+        ? `같은 조건의 예약이 ${nativeKo(reservations.length)} 건 있습니다. 날짜와 시간을 확인해 주세요. ${reservations.map(r => `${dateTextKo(r.date)} ${timeTextKo(r.time)} ${peopleKo(r.num)}, ${r.status}`).join('. ')}.`
+        : `${reservations[0].name}님의 예약을 찾았습니다. ${dateTextKo(reservations[0].date)} ${timeTextKo(reservations[0].time)} ${peopleKo(reservations[0].num)}, ${reservations[0].status} 상태입니다.`,
     }
     if (key) {
       const saved = await repo.mutate(state => {

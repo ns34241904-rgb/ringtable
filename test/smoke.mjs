@@ -63,6 +63,19 @@ const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).forma
 const ymdAdd = (ymd, n) => { const [y, m, d] = ymd.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10) }
 const tomorrow = ymdAdd(today, 1)
 const dayAfter = ymdAdd(today, 2)
+const WEEKDAY_KO = '일월화수목금토'
+const spokenDate = ymd => {
+  const [y, m, d] = ymd.split('-').map(Number)
+  const wd = WEEKDAY_KO[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]
+  return `${m}월 ${d}일 ${wd}요일`
+}
+// 음성(TTS) 안전 표기 검사: 시각 콜론·기호(괄호/물결/가운데점/더하기)나 숫자+단위(명·분·석·번)가 없어야 한다.
+// 날짜의 '12월 19일' 같은 숫자는 계획된 표기이므로 허용한다.
+const ttsSafe = s => {
+  const t = String(s ?? '')
+  return !/\d{1,2}:\d{2}/.test(t) && !/\d+\s*(명|분|석|번|건)/.test(t)
+    && !/[~·()+\/]/.test(t)
+}
 
 const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ringtable-smoke-'))
 const port = 18000 + Math.floor(Math.random() * 1000)
@@ -113,27 +126,38 @@ try {
 
     const a = await req(srv.base, 'POST', '/api/kat/check-availability', { body: { date: tomorrow, time: '18:00', num: 2 } })
     check('내일 18:00 2명: 조회 가능', a.status === 200 && a.json.available === true)
+    check('빈자리 안내문은 한글 구어체(숫자·콜론 없음): 오후 여섯 시·두 분',
+      a.json.message.includes(spokenDate(tomorrow)) && a.json.message.includes('오후 여섯 시') && a.json.message.includes('두 분')
+      && ttsSafe(a.json.message) && !a.json.message.includes(':'), a.json.message)
     const t3 = a.json.tables?.find(t => t.id === 3)
     const t4 = a.json.tables?.find(t => t.id === 4)
     check('3번(4인)은 17:30 기준 예약과 겹쳐 불가, 4번은 가능', t3 && t3.available === false && t4 && t4.available === true)
+    check('빈자리 reason도 한글 구어체(숫자 없음)', ttsSafe(t3.reason) && t3.reason.includes('오후 다섯 시 반') && t3.reason.includes('네 분'), t3.reason)
     check('창가 합석 1+2번(4석) 가능으로 반환', a.json.joinGroups?.[0]?.ids?.join(',') === '1,2' && a.json.joinGroups[0].available === true)
     check('2명 첫 배정 후보는 1번(2석)', a.json.assignable?.[0]?.ids?.join(',') === '1')
 
     const b = await req(srv.base, 'POST', '/api/kat/check-availability', { body: { date: tomorrow, time: '18:00', num: 4 } })
     const assignNames = (b.json.assignable || []).map(x => x.ids.join(','))
     check('내일 18:00 4명: 4번·1+2번만 가능(3번 제외)', b.json.available === true && assignNames.includes('4') && assignNames.includes('1,2') && !assignNames.includes('3'), JSON.stringify(assignNames))
+    check('4명 안내문도 한글 구어체: 네 분', b.json.message.includes('네 분') && ttsSafe(b.json.message), b.json.message)
 
     const c = await req(srv.base, 'POST', '/api/kat/check-availability', { body: { date: tomorrow, time: '18:00', num: 5 } })
     check('5명: 자동 배정 불가 + 직원 확인 필요 안내', c.json.available === false && c.json.requiresStaff === true && c.json.message.includes('직원 확인'))
+    check('5명 안내문도 한글 구어체: 다섯 분·네 석', c.json.message.includes('다섯 분') && c.json.message.includes('네 석') && ttsSafe(c.json.message), c.json.message)
 
     const d = await req(srv.base, 'POST', '/api/kat/check-availability', { body: { date: tomorrow, time: '18:10', num: 2 } })
     check('18:10: 30분 단위 아님 + 대체 시간 제시', d.status === 200 && d.json.valid === false && d.json.reason === 'align' && d.json.alternatives.length > 0)
+    check('시간 안내문·대체 시간도 한글 구어체(숫자·콜론 없음)',
+      d.json.message.includes('삼십분 단위') && d.json.message.includes('오전 열한 시') && d.json.message.includes('오후 여섯 시') && ttsSafe(d.json.message)
+      && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(d.json.alternatives[0]), d.json.message)
 
     const e = await req(srv.base, 'POST', '/api/kat/check-availability', { body: { date: tomorrow, time: '21:00', num: 2 } })
     check('21:00: 영업시간/마지막 예약 아님', e.status === 200 && e.json.valid === false && e.json.reason === 'hours')
+    check('영업시간 안내문도 한글 구어체(숫자·물결 없음)', e.json.message.includes('영업시간은 오전 열한 시부터 오후 아홉 시까지') && ttsSafe(e.json.message) && !e.json.message.includes('~'), e.json.message)
 
     const f = await req(srv.base, 'POST', '/api/kat/check-availability', { body: { date: ymdAdd(today, -1), time: '18:00', num: 2 } })
     check('지난 날짜 거절', f.status === 200 && f.json.valid === false && f.json.reason === 'past')
+    check('지난 날짜 안내문 한글', f.json.message.includes('이미 지난 날짜와 시간') && ttsSafe(f.json.message), f.json.message)
 
     const g = await req(srv.base, 'POST', '/api/kat/check-availability', { body: { date: '12/19', time: '18:00', num: 2 } })
     check('날짜 형식 오류는 400', g.status === 400)
@@ -148,9 +172,11 @@ try {
     })
     check('내일 18:30 2명 예약 생성 201 · 확정 · 1번 배정', h1.status === 201 && h1.json.status === '확정' && h1.json.tables?.join(',') === '1번', h1.text)
     hong = h1.json.reservationId
-    check('확정 안내문: 날짜·시간·인원·성함·확정만 담고 좌석·예약번호는 없음',
-      h1.json.message.includes('홍길동님') && h1.json.message.includes('18:30') && h1.json.message.includes('2명') && h1.json.message.includes('확정되었습니다')
+    check('확정 안내문: 날짜·시간·인원·성함·확정만 한글 구어체로 담고 좌석·예약번호·숫자는 없음',
+      h1.json.message.includes('홍길동님') && h1.json.message.includes(spokenDate(tomorrow)) && h1.json.message.includes('오후 여섯 시 반') && h1.json.message.includes('두 분') && h1.json.message.includes('확정되었습니다')
+      && ttsSafe(h1.json.message) && !h1.json.message.includes(':')
       && !h1.json.message.includes('1번') && !h1.json.message.includes(hong) && !h1.json.message.includes('예약번호') && !h1.json.message.includes('좌석'), h1.json.message)
+    check('JSON 필드 date·time·num은 기계 형식 그대로 유지', h1.json.time === '18:30' && h1.json.num === 2 && h1.json.date === tomorrow)
     const h1b = await req(srv.base, 'POST', '/api/kat/create-reservation', {
       headers: { 'Idempotency-Key': 'idem-create-1' },
       body: { name: '홍길동', phone: '010-1111-2222', date: tomorrow, time: '18:30', num: 2 },
@@ -159,23 +185,33 @@ try {
 
     const k1 = await req(srv.base, 'POST', '/api/kat/create-reservation', { body: { name: '김철수', phone: '010-2222-3333', date: dayAfter, time: '18:00', num: 4 } })
     check('모레 18:00 4명 → 3번 확정', k1.status === 201 && k1.json.status === '확정' && k1.json.tables?.join(',') === '3번', k1.text)
+    check('4명 확정 안내문 한글 구어체: 네 분·오후 여섯 시', k1.json.message.includes('네 분') && k1.json.message.includes('오후 여섯 시') && ttsSafe(k1.json.message), k1.json.message)
     const k2 = await req(srv.base, 'POST', '/api/kat/create-reservation', { body: { name: '이영희', phone: '010-3333-4444', date: dayAfter, time: '18:00', num: 4 } })
     check('다음 4명 → 4번 확정', k2.status === 201 && k2.json.status === '확정' && k2.json.tables?.join(',') === '4번', k2.text)
     const k3 = await req(srv.base, 'POST', '/api/kat/create-reservation', { body: { name: '박민수', phone: '010-4444-5555', date: dayAfter, time: '18:00', num: 4 } })
     check('세 번째 4명 → 창가 1+2번 합석 확정', k3.status === 201 && k3.json.status === '확정' && k3.json.tables?.join(',') === '1번,2번', k3.text)
-    check('합석 확정 안내문에도 테이블 번호가 없음', !k3.json.message.includes('1번') && !k3.json.message.includes('2번') && !k3.json.message.includes(k3.json.reservationId), k3.json.message)
+    check('합석 확정 안내문에도 테이블 번호·숫자가 없음', !k3.json.message.includes('1번') && !k3.json.message.includes('2번') && !k3.json.message.includes(k3.json.reservationId) && ttsSafe(k3.json.message), k3.json.message)
     const k4 = await req(srv.base, 'POST', '/api/kat/create-reservation', { body: { name: '조기철', phone: '010-4545-5555', date: dayAfter, time: '18:00', num: 4 } })
     check('네 번째 4명 → 409 자리 없음 + 대체 시간', k4.status === 409 && k4.json.alternatives?.length > 0, k4.text)
+    check('자리 없음 오류 안내문도 한글 구어체(숫자·콜론 없음)', k4.json.message.includes('오후 여섯 시') && k4.json.message.includes('네 분') && k4.json.message.includes('가능한 시간은') && ttsSafe(k4.json.message), k4.json.message)
 
     const big = await req(srv.base, 'POST', '/api/kat/create-reservation', { body: { name: '단체손님', phone: '010-5555-6666', date: tomorrow, time: '13:00', num: 5, note: '단체 모임' } })
     check('5명 → 직원 확인 대기(대기·미배정)', big.status === 201 && big.json.status === '대기' && big.json.tables.length === 0 && big.json.requiresStaff === true, big.text)
     check('대기 안내문: 직원 확인 후 연락 안내, 예약번호·좌석 없음',
       big.json.message.includes('직원 확인') && big.json.message.includes('연락드립니다')
       && !big.json.message.includes(big.json.reservationId) && !big.json.message.includes('예약번호') && !big.json.message.includes('좌석'), big.json.message)
+    check('대기 안내문도 한글 구어체: 오후 한 시·다섯 분·단체 모임 사유',
+      big.json.message.includes('오후 한 시') && big.json.message.includes('다섯 분') && big.json.message.includes('단체 모임 사유') && ttsSafe(big.json.message), big.json.message)
+
+    const party8 = await req(srv.base, 'POST', '/api/kat/create-reservation', { body: { name: '여덟손님', phone: '010-5555-7777', date: tomorrow, time: '14:30', num: 8 } })
+    check('8명 단체 → 직원 확인 대기, 안내문 한글 구어체: 여덟 분·단체 여덟 분',
+      party8.status === 201 && party8.json.status === '대기' && party8.json.message.includes('여덟 분')
+      && party8.json.message.includes('단체 여덟 분 사유') && party8.json.message.includes('오후 두 시 반') && ttsSafe(party8.json.message), party8.json.message)
 
     const noted = await req(srv.base, 'POST', '/api/kat/create-reservation', { body: { name: '창가손님', phone: '010-6666-7777', date: dayAfter, time: '15:00', num: 2, note: '창가 자리 부탁드려요' } })
     check('요청사항 있는 예약 → 대기(직원 확인)', noted.status === 201 && noted.json.status === '대기' && noted.json.requiresStaff === true && noted.json.tables.length === 1, noted.text)
     check('요청사항 대기 안내문에도 예약번호·좌석 없음', !noted.json.message.includes(noted.json.reservationId) && !noted.json.message.includes('1번') && !noted.json.message.includes('2번') && !noted.json.message.includes('예약번호'), noted.json.message)
+    check('요청사항 대기 안내문 한글 구어체: 오후 세 시·두 분', noted.json.message.includes('오후 세 시') && noted.json.message.includes('두 분') && ttsSafe(noted.json.message), noted.json.message)
 
     const noPhone = await req(srv.base, 'POST', '/api/kat/create-reservation', { body: { name: '번호없음', date: dayAfter, time: '15:00', num: 2 } })
     check('연락처 없는 KAT 예약은 400', noPhone.status === 400)
@@ -185,6 +221,9 @@ try {
       body: { name: '통화손님', phone: '010-7777-8888', date: tomorrow, time: '12:00', num: 3, note: '유아 의자 필요' },
     })
     check('통화 중 도구 호출 예약(대기) 생성', waitCallBooking.status === 201 && waitCallBooking.json.status === '대기')
+    check('통화 안내문: 낮 열두 시·세 분(삼 분으로 읽히지 않게) · 숫자 없음',
+      waitCallBooking.json.message.includes('낮 열두 시') && waitCallBooking.json.message.includes('세 분') && ttsSafe(waitCallBooking.json.message)
+      && waitCallBooking.json.time === '12:00' && waitCallBooking.json.num === 3, waitCallBooking.json.message)
 
     const st = (await req(srv.base, 'GET', '/api/state')).json.state
     const countHong = st.book.filter(b => b.id === hong).length
@@ -196,24 +235,40 @@ try {
     const look = await req(srv.base, 'POST', '/api/kat/cancel-or-modify', { body: { action: 'lookup', name: '홍길동', phone: '010-1111-2222' } })
     check('이름+연락처로 예약 조회', look.status === 200 && look.json.found === true && look.json.reservations?.[0]?.reservationId === hong, look.text)
     check('조회 안내문에는 좌석·예약번호 없음(JSON reservationId는 유지)', look.json.reservations[0].reservationId === hong && look.json.reservations[0].tables === '1번' && !look.json.message.includes('좌석') && !look.json.message.includes(hong), look.json.message)
+    check('조회 안내문도 한글 구어체(숫자·콜론 없음), JSON time·num은 유지',
+      look.json.message.includes(spokenDate(tomorrow)) && look.json.message.includes('오후 여섯 시 반') && look.json.message.includes('두 분')
+      && look.json.message.includes('확정 상태입니다') && ttsSafe(look.json.message)
+      && look.json.reservations[0].time === '18:30' && look.json.reservations[0].num === 2, look.json.message)
     const wrong = await req(srv.base, 'POST', '/api/kat/cancel-or-modify', { body: { action: 'lookup', name: '홍길동', phone: '010-9999-9999' } })
     check('다른 연락처로는 조회 안 됨(404)', wrong.status === 404)
 
     const mod = await req(srv.base, 'POST', '/api/kat/cancel-or-modify', { body: { action: 'modify', name: '홍길동', phone: '010-1111-2222', newTime: '19:00' } })
     check('예약 시간 변경 → 19:00 확정 유지', mod.status === 200 && mod.json.date === tomorrow && mod.json.time === '19:00' && mod.json.status === '확정', mod.text)
-    check('변경 안내문에는 좌석·예약번호 없음', mod.json.message.includes('19:00') && mod.json.message.includes('확정')
+    check('변경 안내문에는 좌석·예약번호 없음', mod.json.message.includes('오후 일곱 시') && mod.json.message.includes('확정')
+      && ttsSafe(mod.json.message) && mod.json.time === '19:00'
       && !mod.json.message.includes(hong) && !mod.json.message.includes('예약번호') && !mod.json.message.includes('1번') && !mod.json.message.includes('좌석'), mod.json.message)
     const modBig = await req(srv.base, 'POST', '/api/kat/cancel-or-modify', { body: { action: 'modify', reservationId: hong, newNum: 5 } })
     check('인원 5명으로 변경 → 직원 확인 대기', modBig.status === 200 && modBig.json.status === '대기' && modBig.json.num === 5)
+    check('인원 변경 대기 안내문 한글 구어체: 다섯 분·직원 확인 대기', modBig.json.message.includes('다섯 분') && modBig.json.message.includes('직원 확인 대기') && modBig.json.message.includes('아직 확정되지 않았습니다') && ttsSafe(modBig.json.message), modBig.json.message)
 
     const cancel = await req(srv.base, 'POST', '/api/kat/cancel-or-modify', { body: { action: 'cancel', name: '홍길동', phone: '010-1111-2222' } })
     check('예약 취소 → 상태 취소', cancel.status === 200 && cancel.json.status === '취소', cancel.text)
     check('취소 안내문에는 예약번호 없음', cancel.json.message.includes('취소되었습니다') && !cancel.json.message.includes(hong) && !cancel.json.message.includes('예약번호'), cancel.json.message)
+    check('취소 안내문 한글 구어체: 다섯 분·날짜·숫자 없음', cancel.json.message.includes('다섯 분') && cancel.json.message.includes(spokenDate(tomorrow)) && ttsSafe(cancel.json.message), cancel.json.message)
     const cancelAgain = await req(srv.base, 'POST', '/api/kat/cancel-or-modify', { body: { action: 'cancel', name: '홍길동', phone: '010-1111-2222' } })
     check('이미 취소된 예약 재취소는 404', cancelAgain.status === 404)
 
     const noChange = await req(srv.base, 'POST', '/api/kat/cancel-or-modify', { body: { action: 'modify', name: '김철수', phone: '010-2222-3333' } })
     check('변경 내용 없는 modify는 400', noChange.status === 400)
+
+    // 이름·연락처가 같은 예약이 여러 건일 때의 조회 안내문도 한글 구어체
+    const m1 = await req(srv.base, 'POST', '/api/kat/create-reservation', { body: { name: '다건손님', phone: '010-8888-9999', date: dayAfter, time: '11:00', num: 2 } })
+    const m2 = await req(srv.base, 'POST', '/api/kat/create-reservation', { body: { name: '다건손님', phone: '010-8888-9999', date: dayAfter, time: '13:00', num: 2 } })
+    const multi = await req(srv.base, 'POST', '/api/kat/cancel-or-modify', { body: { action: 'lookup', name: '다건손님', phone: '010-8888-9999' } })
+    check('같은 조건 예약 여러 건 조회: multiple=true + 한글 구어체 안내문(숫자 없음)',
+      m1.status === 201 && m2.status === 201 && multi.status === 200 && multi.json.multiple === true && multi.json.count === 2
+      && multi.json.message.includes('두 건') && multi.json.message.includes('오전 열한 시') && multi.json.message.includes('오후 한 시')
+      && multi.json.message.includes('두 분') && ttsSafe(multi.json.message), multi.json.message)
   }
 
   console.log('\n[6] 일반 예약 CRUD API')

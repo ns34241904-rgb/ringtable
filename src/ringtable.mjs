@@ -2,6 +2,7 @@
 import {
   KST_OFFSET_MS, WEEKDAY_KO, pad2, kstDate, kstTime, kstDateTime,
   isYmd, isHm, ymdAdd, ymdWeekday, weekdayKo, dateTextKo, mins, clock, stamp, isoToKst,
+  nativeKo, sinoKo, peopleKo, timeTextKo, alternativeTextKo,
 } from './time.mjs'
 
 export class ApiError extends Error {
@@ -30,6 +31,16 @@ const toInt = v => {
   if (!s) return NaN
   return Number.parseInt(s, 10)
 }
+
+// 음성 발음(TTS)용 표기 도우미 — AI가 그대로 읽어도 헷갈리지 않게 숫자·기호를 한글 구어체로 풀어 쓴다.
+const tableKo = s => String(s || '')
+  .replace(/(\d+)\s*번/g, (_, n) => `${sinoKo(Number(n))}번`)
+  .replace(/\s*\+\s*/g, '과 ')
+const seatKo = n => {
+  const v = Number(n)
+  return `${Number.isFinite(v) && v >= 0 && v < 10 ? nativeKo(v) : sinoKo(v)} 석`
+}
+const altsKo = alts => alts.map(alternativeTextKo).join(', ')
 
 export function normalizePhone(v) {
   return clean(v).replace(/\D/g, '')
@@ -163,9 +174,9 @@ export function requiresStaff(state, b) {
 
 export function exceptionSummary(state, b) {
   return [
-    Number(b.num) >= Number(state.party || 8) ? `단체 ${b.num}명` : '',
+    Number(b.num) >= Number(state.party || 8) ? `단체 ${peopleKo(b.num)}` : '',
     clean(b.note),
-  ].filter(Boolean).join(' · ') || '직원 승인 필요'
+  ].filter(Boolean).join(', ') || '직원 승인 필요'
 }
 
 export function smsText(state, b) {
@@ -184,24 +195,24 @@ export function draftMessage(state, b, old, nowMs = Date.now()) {
 }
 
 export function slotProblem(state, date, time, dur, nowMs = Date.now()) {
-  if (!isYmd(date)) return { code: 'format', message: '날짜(date)는 YYYY-MM-DD 형식이어야 합니다.' }
-  if (!isHm(time)) return { code: 'format', message: '시간(time)은 24시간제 HH:MM 형식(예: 18:30)이어야 합니다.' }
-  if (stamp(date, time) <= nowMs) return { code: 'past', message: '이미 지난 날짜·시간입니다.' }
+  if (!isYmd(date)) return { code: 'format', message: '날짜 형식이 올바르지 않습니다. 연도-월-일 순서의 숫자로 다시 보내 주세요.' }
+  if (!isHm(time)) return { code: 'format', message: '시간 형식이 올바르지 않습니다. 시와 분을 숫자로 다시 보내 주세요.' }
+  if (stamp(date, time) <= nowMs) return { code: 'past', message: '이미 지난 날짜와 시간입니다.' }
   const today = kstDate(new Date(nowMs))
   const limit = ymdAdd(today, Number(state.period || 60))
-  if (date > limit) return { code: 'period', message: `예약은 오늘부터 ${state.period || 60}일 이내(${today} ~ ${limit})만 가능합니다.` }
+  if (date > limit) return { code: 'period', message: `예약은 오늘부터 ${sinoKo(Number(state.period || 60))} 일 이내, ${dateTextKo(today)}부터 ${dateTextKo(limit)}까지만 가능합니다.` }
   const wd = WEEKDAY_KO[ymdWeekday(date)]
   if ((state.rest || '').includes(wd)) return { code: 'closed', message: `${wd}요일은 정기 휴무일입니다.` }
-  if ((state.holidays || '').split(',').map(s => s.trim()).includes(date)) return { code: 'closed', message: `${date}은 임시 휴무일입니다.` }
+  if ((state.holidays || '').split(',').map(s => s.trim()).includes(date)) return { code: 'closed', message: `${dateTextKo(date)}은 임시 휴무일입니다.` }
   const interval = Number(state.interval || 30)
   if ((mins(time) - mins(state.open)) % interval !== 0) {
-    return { code: 'align', message: `예약은 ${interval}분 단위로만 가능합니다. (${state.open}부터 ${state.last}까지)` }
+    return { code: 'align', message: `예약은 ${sinoKo(interval)}분 단위로만 가능합니다. ${timeTextKo(state.open)}부터 ${timeTextKo(state.last)}까지 가능합니다.` }
   }
   if (time < state.open || time > state.last || mins(time) + dur > mins(state.close)) {
-    return { code: 'hours', message: `영업시간은 ${state.open}~${state.close}, 마지막 예약은 ${clock(mins(state.close) - dur)}입니다.` }
+    return { code: 'hours', message: `영업시간은 ${timeTextKo(state.open)}부터 ${timeTextKo(state.close)}까지이고, 마지막 예약은 ${timeTextKo(clock(mins(state.close) - dur))}입니다.` }
   }
   if (state.pause && state.until && time < state.until && mins(time) + dur > mins(state.pause)) {
-    return { code: 'hours', message: `휴식 시간(${state.pause}~${state.until})과 겹칩니다.` }
+    return { code: 'hours', message: `휴식 시간인 ${timeTextKo(state.pause)}부터 ${timeTextKo(state.until)}까지와 겹칩니다.` }
   }
   return null
 }
@@ -252,9 +263,9 @@ export function checkAvailability(state, input, nowMs = Date.now()) {
   const date = normDate(input.date)
   const time = normTime(input.time)
   let num = toInt(input.num ?? input.partySize ?? input.people ?? input.guests ?? input.count)
-  if (!isYmd(date)) throw new ApiError(400, '날짜(date)를 YYYY-MM-DD 형식으로 보내 주세요. 예: 2026-12-19')
-  if (!isHm(time)) throw new ApiError(400, '시간(time)을 24시간제 HH:MM 형식으로 보내 주세요. 예: 18:30')
-  if (!Number.isFinite(num) || num < 1 || num > 500) throw new ApiError(400, '인원(num)을 1~500 사이 숫자로 보내 주세요.')
+  if (!isYmd(date)) throw new ApiError(400, '날짜 형식이 올바르지 않습니다. 연도-월-일 순서의 숫자로 다시 보내 주세요.')
+  if (!isHm(time)) throw new ApiError(400, '시간 형식이 올바르지 않습니다. 시와 분을 숫자로 다시 보내 주세요.')
+  if (!Number.isFinite(num) || num < 1 || num > 500) throw new ApiError(400, '인원은 한 명에서 오백 명 사이의 숫자로 보내 주세요.')
   const dur = toInt(input.duration) > 0 ? toInt(input.duration) : Number(state.duration || 90)
   const maxCap = maxTableCapacity(state)
   const staffBySize = num >= Number(state.party || 8) || num > maxCap
@@ -269,7 +280,7 @@ export function checkAvailability(state, input, nowMs = Date.now()) {
       joinGroups: [],
       assignable: [],
       alternatives: alts,
-      message: problem.message + (alts.length ? ` 가능한 시간: ${alts.join(', ')}` : ''),
+      message: problem.message + (alts.length ? ` 가능한 시간은 ${altsKo(alts)}입니다.` : ''),
     }
   }
 
@@ -277,8 +288,8 @@ export function checkAvailability(state, input, nowMs = Date.now()) {
     const capOk = t.seats >= num
     const clash = capOk ? clashes(state, { date, time, num, duration: dur, ids: [t.id] }, null, nowMs) : []
     let reason = ''
-    if (!capOk) reason = `${t.seats}석이라 ${num}명 앉기 어려움`
-    else if (clash.length) reason = `겹치는 예약: ${clash.map(x => `${x.time} ${x.name} ${x.num}명`).join(', ')}`
+    if (!capOk) reason = `${seatKo(t.seats)}이라 ${peopleKo(num)} 앉기 어려움`
+    else if (clash.length) reason = `겹치는 예약: ${clash.map(x => `${timeTextKo(x.time)} ${x.name} ${peopleKo(x.num)}`).join(', ')}`
     return { id: t.id, name: t.name, seats: t.seats, group: t.group || '단독', available: capOk && !clash.length, reason }
   })
 
@@ -293,7 +304,7 @@ export function checkAvailability(state, input, nowMs = Date.now()) {
     joinGroups.push({
       ids, name: ts.map(t => t.name).join('+'), group: g, seats,
       available: capOk && !clash.length,
-      reason: !capOk ? `${seats}석이라 ${num}명 앉기 어려움` : clash.length ? `겹치는 예약: ${clash.map(x => `${x.time} ${x.name} ${x.num}명`).join(', ')}` : '',
+      reason: !capOk ? `${seatKo(seats)}이라 ${peopleKo(num)} 앉기 어려움` : clash.length ? `겹치는 예약: ${clash.map(x => `${timeTextKo(x.time)} ${x.name} ${peopleKo(x.num)}`).join(', ')}` : '',
     })
   }
 
@@ -309,13 +320,13 @@ export function checkAvailability(state, input, nowMs = Date.now()) {
   const alts = available ? [] : suggestAlternatives(state, { date, time, num, duration: dur }, null, nowMs)
   let message
   if (available) {
-    message = `${dateTextKo(date)} ${time} ${num}명 예약 가능합니다. 배정 가능: ${assignable.map(a => `${a.name}(${a.seats}석)`).join(', ')}.`
-    if (staffBySize) message += ` 한 테이블 최대 ${maxCap}석이라 ${num}명은 직원 확인 후 확정됩니다(직원 확인 대기로 접수 가능).`
-    else if (num >= Number(state.party || 8)) message += ` ${state.party}명 이상 단체는 직원 확인이 필요합니다.`
+    message = `${dateTextKo(date)} ${timeTextKo(time)} ${peopleKo(num)} 예약이 가능합니다. 배정 가능한 자리는 ${assignable.map(a => `${tableKo(a.name)} 테이블 ${seatKo(a.seats)}`).join(', ')}입니다.`
+    if (staffBySize) message += ` 한 테이블 최대 ${seatKo(maxCap)}이라 ${peopleKo(num)}은 직원 확인 후 확정됩니다. 직원 확인 대기로 접수할 수 있습니다.`
+    else if (num >= Number(state.party || 8)) message += ` ${peopleKo(state.party)} 이상 단체는 직원 확인이 필요합니다.`
   } else if (staffBySize) {
-    message = `${dateTextKo(date)} ${time} ${num}명은 한 테이블 최대 ${maxCap}석으로 자동 배정이 어렵습니다. 직원 확인 대기로 접수할 수 있습니다.${num >= Number(state.party || 8) ? ` (${state.party}명 이상 단체)` : ''}`
+    message = `${dateTextKo(date)} ${timeTextKo(time)} ${peopleKo(num)}은 한 테이블 최대 ${seatKo(maxCap)}이라 자동 배정이 어렵습니다. 직원 확인 대기로 접수할 수 있습니다.` + (num >= Number(state.party || 8) ? ` ${peopleKo(state.party)} 이상 단체입니다.` : '')
   } else {
-    message = `${dateTextKo(date)} ${time} ${num}명은 자동 배정 가능한 자리가 없습니다.` + (alts.length ? ` 가능한 시간: ${alts.join(', ')}` : '')
+    message = `${dateTextKo(date)} ${timeTextKo(time)} ${peopleKo(num)}은 자동 배정 가능한 자리가 없습니다.` + (alts.length ? ` 가능한 시간은 ${altsKo(alts)}입니다.` : '')
   }
 
   return {
@@ -339,15 +350,16 @@ export function createReservation(state, input, opts = {}) {
   const note = cleanNote(input.note)
   const dur = toInt(input.duration) > 0 ? toInt(input.duration) : Number(state.duration || 90)
 
-  if (!name) throw new ApiError(400, '예약자 성함(name)이 필요합니다.')
-  if (opts.requirePhone && phone.length < 8) throw new ApiError(400, '예약자 연락처(phone)가 필요합니다. 예: 010-1234-5678')
-  if (!Number.isFinite(num) || num < 1 || num > 500) throw new ApiError(400, '인원(num)은 1~500 사이의 숫자여야 합니다.')
+  if (!name) throw new ApiError(400, '예약자 성함이 필요합니다.')
+  if (opts.requirePhone && phone.length < 8) throw new ApiError(400, '예약자 연락처가 필요합니다. 휴대폰 번호를 숫자로 보내 주세요.')
+  if (!Number.isFinite(num) || num < 1 || num > 500) throw new ApiError(400, '인원은 한 명에서 오백 명 사이의 숫자로 보내 주세요.')
 
   const problem = slotProblem(state, date, time, dur, nowMs)
   if (problem) {
     const alts = isYmd(date) && isHm(time) ? suggestAlternatives(state, { date, time, num, duration: dur }, null, nowMs) : []
-    throw new ApiError(problem.code === 'format' ? 400 : 409, problem.message + (alts.length ? ` 가능한 시간: ${alts.join(', ')}` : ''), {
-      ok: false, code: problem.code, alternatives: alts, message: problem.message + (alts.length ? ` 가능한 시간: ${alts.join(', ')}` : ''),
+    const msg = problem.message + (alts.length ? ` 가능한 시간은 ${altsKo(alts)}입니다.` : '')
+    throw new ApiError(problem.code === 'format' ? 400 : 409, msg, {
+      ok: false, code: problem.code, alternatives: alts, message: msg,
     })
   }
 
@@ -361,16 +373,16 @@ export function createReservation(state, input, opts = {}) {
     const wanted = input.ids.map(Number)
     const exist = wanted.every(id => state.tables.some(t => t.id === id))
     if (!exist) throw new ApiError(400, '지정한 테이블 ID가 없습니다.')
-    if (capacityOf(state, wanted) < num) throw new ApiError(409, `지정한 테이블(${namesOf(state, { ids: wanted })})은 ${capacityOf(state, wanted)}석이라 ${num}명을 앉힐 수 없습니다.`)
+    if (capacityOf(state, wanted) < num) throw new ApiError(409, `지정한 테이블 ${tableKo(namesOf(state, { ids: wanted }))}은 ${seatKo(capacityOf(state, wanted))}이라 ${peopleKo(num)}을 앉힐 수 없습니다.`)
     const clash = clashes(state, { date, time, num, duration: dur, ids: wanted }, null, nowMs)
-    if (clash.length) throw new ApiError(409, `지정한 테이블이 ${clash.map(x => `${x.time} ${x.name} ${x.num}명`).join(', ')} 예약과 겹칩니다.`, { ok: false, code: 'clash' })
+    if (clash.length) throw new ApiError(409, `지정한 테이블이 ${clash.map(x => `${timeTextKo(x.time)} ${x.name} ${peopleKo(x.num)}`).join(', ')} 예약과 겹칩니다.`, { ok: false, code: 'clash' })
     ids = wanted
   } else if (staffBySize) {
     ids = options[0] || [] // 최대 좌석으로도 못 앉히면 미배정 대기
   } else {
     if (!options.length) {
       const alts = suggestAlternatives(state, { date, time, num, duration: dur }, null, nowMs)
-      const msg = `${dateTextKo(date)} ${time}에는 ${num}명이 앉을 수 있는 테이블이 없습니다.` + (alts.length ? ` 가능한 시간: ${alts.join(', ')}` : '')
+      const msg = `${dateTextKo(date)} ${timeTextKo(time)}에는 ${peopleKo(num)}이 앉을 수 있는 테이블이 없습니다.` + (alts.length ? ` 가능한 시간은 ${altsKo(alts)}입니다.` : '')
       throw new ApiError(409, msg, { ok: false, code: 'full', alternatives: alts, message: msg })
     }
     ids = options[0]
@@ -394,11 +406,11 @@ export function createReservation(state, input, opts = {}) {
   state.book.push(b)
   const index = state.book.length - 1
 
-  // 손님에게 그대로 읽어 줄 안내문(message)에는 좌석(테이블 번호)과 영문 예약번호를 넣지 않는다.
-  // 좌석·예약번호는 응답 JSON의 tables·reservationId 필드로만 제공한다.
+  // 손님에게 그대로 읽어 줄 안내문(message)에는 좌석(테이블 번호)과 영문 예약번호를 넣지 않고,
+  // 숫자·기호도 음성(TTS)이 헷갈리지 않게 한글 구어체로 풀어 쓴다. 좌석·예약번호는 응답 JSON의 tables·reservationId 필드로만 제공한다.
   const message = status === '확정'
-    ? `${honor(name)}, ${dateTextKo(date)} ${time} ${num}명 예약이 확정되었습니다.`
-    : `${honor(name)}의 ${dateTextKo(date)} ${time} ${num}명 예약 요청을 접수했습니다. ${exceptionSummary(state, b)} 사유로 직원 확인 후 확정되며, 아직 확정된 예약이 아닙니다. 매장에서 확인한 뒤 연락드립니다.`
+    ? `${honor(name)}, ${dateTextKo(date)} ${timeTextKo(time)} ${peopleKo(num)} 예약이 확정되었습니다.`
+    : `${honor(name)}의 ${dateTextKo(date)} ${timeTextKo(time)} ${peopleKo(num)} 예약 요청을 접수했습니다. ${exceptionSummary(state, b)} 사유로 직원 확인 후 확정되며, 아직 확정된 예약이 아닙니다. 매장에서 확인한 뒤 연락드립니다.`
 
   return { ok: true, status, reservation: b, bookingIndex: index, tables: (b.ids || []).map(id => nameOf(state, id)), requiresStaff: staffNeeded, message }
 }
@@ -476,14 +488,14 @@ export function modifyReservation(state, input, opts = {}) {
   const hasNew = ['newDate', 'newTime', 'newNum', 'newNote'].some(k => input[k] !== undefined)
   // 날짜·시간·인원·요청 변경. KAT 도구 입력은 newDate/newTime/newNum/newNote 를 쓴다.
   if (opts.requireChanges && !hasNew) {
-    throw new ApiError(400, '변경할 내용(newDate·newTime·newNum·newNote 중 하나)이 필요합니다.')
+    throw new ApiError(400, '변경할 내용이 필요합니다. 날짜·시간·인원·요청사항 중 바뀌는 값을 보내 주세요.')
   }
   const newDate = normDate(input.newDate ?? old.date) || old.date
   const newTime = normTime(input.newTime ?? old.time) || old.time
   const newNum = input.newNum !== undefined ? toInt(input.newNum) : old.num
   const newNote = input.newNote !== undefined ? cleanNote(input.newNote) : old.note
   const dur = Number(old.duration || state.duration || 90)
-  if (!Number.isFinite(newNum) || newNum < 1 || newNum > 500) throw new ApiError(400, '인원(newNum)은 1~500 사이 숫자여야 합니다.')
+  if (!Number.isFinite(newNum) || newNum < 1 || newNum > 500) throw new ApiError(400, '인원은 한 명에서 오백 명 사이의 숫자로 보내 주세요.')
 
   const slotChanged = newDate !== old.date || newTime !== old.time || newNum !== old.num
   const maxCap = maxTableCapacity(state)
@@ -498,7 +510,7 @@ export function modifyReservation(state, input, opts = {}) {
       const problem = slotProblem(state, newDate, newTime, dur, nowMs)
       if (problem) {
         const alts = suggestAlternatives(state, { date: newDate, time: newTime, num: newNum, duration: dur }, index, nowMs)
-        const msg = problem.message + (alts.length ? ` 가능한 시간: ${alts.join(', ')}` : '')
+        const msg = problem.message + (alts.length ? ` 가능한 시간은 ${altsKo(alts)}입니다.` : '')
         throw new ApiError(problem.code === 'format' ? 400 : 409, msg, { ok: false, code: problem.code, alternatives: alts, message: msg })
       }
     }
@@ -515,7 +527,7 @@ export function modifyReservation(state, input, opts = {}) {
         ids = options[0]
       } else {
         const alts = suggestAlternatives(state, { date: newDate, time: newTime, num: newNum, duration: dur }, index, nowMs)
-        const msg = `${dateTextKo(newDate)} ${newTime}에는 ${newNum}명이 앉을 수 있는 테이블이 없습니다.` + (alts.length ? ` 가능한 시간: ${alts.join(', ')}` : '')
+        const msg = `${dateTextKo(newDate)} ${timeTextKo(newTime)}에는 ${peopleKo(newNum)}이 앉을 수 있는 테이블이 없습니다.` + (alts.length ? ` 가능한 시간은 ${altsKo(alts)}입니다.` : '')
         throw new ApiError(409, msg, { ok: false, code: 'full', alternatives: alts, message: msg })
       }
       status = old.status === '이용 중' ? '이용 중' : (staffNeeded ? '대기' : '확정')
@@ -540,9 +552,11 @@ export function modifyReservation(state, input, opts = {}) {
   draftMessage(state, b, old, nowMs)
   clearCallReviews(state, b)
 
-  // 안내문에는 좌석(테이블 번호)과 예약번호를 넣지 않는다(응답 JSON의 tables·reservationId 필드로만 제공).
-  const message = `예약이 변경되었습니다: ${honor(b.name)} ${dateTextKo(b.date)} ${b.time} ${b.num}명 · `
-    + (b.status === '확정' ? '확정' : b.status === '대기' ? '직원 확인 대기(확정 전)' : b.status)
+  // 안내문에는 좌석(테이블 번호)과 예약번호를 넣지 않고, 숫자·기호는 한글 구어체로 풀어 쓴다.
+  const statusText = b.status === '확정' ? '확정되었습니다'
+    : b.status === '대기' ? '직원 확인 대기 상태이며 아직 확정되지 않았습니다'
+      : `${b.status} 상태입니다`
+  const message = `예약이 변경되었습니다. ${honor(b.name)}, ${dateTextKo(b.date)} ${timeTextKo(b.time)} ${peopleKo(b.num)}, ${statusText}.`
   return { ok: true, status: b.status, reservation: b, bookingIndex: index, tables: (b.ids || []).map(id => nameOf(state, id)), message }
 }
 
@@ -573,7 +587,7 @@ export function cancelReservation(state, input, opts = {}) {
   draftMessage(state, b, null, nowMs)
   return {
     ok: true, status: '취소', reservation: b, bookingIndex: index,
-    message: `${honor(b.name)}의 ${dateTextKo(b.date)} ${b.time} ${b.num}명 예약이 취소되었습니다.`,
+    message: `${honor(b.name)}의 ${dateTextKo(b.date)} ${timeTextKo(b.time)} ${peopleKo(b.num)} 예약이 취소되었습니다.`,
   }
 }
 
