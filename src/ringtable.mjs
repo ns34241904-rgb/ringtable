@@ -394,9 +394,11 @@ export function createReservation(state, input, opts = {}) {
   state.book.push(b)
   const index = state.book.length - 1
 
+  // 손님에게 그대로 읽어 줄 안내문(message)에는 좌석(테이블 번호)과 영문 예약번호를 넣지 않는다.
+  // 좌석·예약번호는 응답 JSON의 tables·reservationId 필드로만 제공한다.
   const message = status === '확정'
-    ? `${honor(name)}, ${dateTextKo(date)} ${time} ${num}명 예약이 확정되었습니다. 좌석: ${namesOf(state, b)}. 예약번호 ${b.id}`
-    : `${honor(name)}의 ${dateTextKo(date)} ${time} ${num}명 예약 요청을 접수했습니다(예약번호 ${b.id}). ${exceptionSummary(state, b)} 사유로 직원 확인 후 확정되며, 아직 확정된 예약이 아닙니다. 매장에서 확인한 뒤 연락드립니다.`
+    ? `${honor(name)}, ${dateTextKo(date)} ${time} ${num}명 예약이 확정되었습니다.`
+    : `${honor(name)}의 ${dateTextKo(date)} ${time} ${num}명 예약 요청을 접수했습니다. ${exceptionSummary(state, b)} 사유로 직원 확인 후 확정되며, 아직 확정된 예약이 아닙니다. 매장에서 확인한 뒤 연락드립니다.`
 
   return { ok: true, status, reservation: b, bookingIndex: index, tables: (b.ids || []).map(id => nameOf(state, id)), requiresStaff: staffNeeded, message }
 }
@@ -452,7 +454,7 @@ export function modifyReservation(state, input, opts = {}) {
   const nowIso = new Date(nowMs).toISOString()
   const qid = input.reservationId ?? input.id
   const hasIdentifier = qid || clean(input.name) || normalizePhone(input.phone)
-  if (!hasIdentifier) throw new ApiError(400, '예약을 찾기 위해 예약번호 또는 예약자 성함·연락처가 필요합니다.')
+  if (!hasIdentifier) throw new ApiError(400, '예약을 찾기 위해 예약자 성함·연락처가 필요합니다.')
 
   const matches = findReservations(state, qid ? { reservationId: qid } : {
     name: input.name, phone: input.phone, date: input.date, time: input.time,
@@ -461,7 +463,7 @@ export function modifyReservation(state, input, opts = {}) {
     throw new ApiError(404, '조건에 맞는 기존 예약을 찾지 못했습니다. 예약자 성함·연락처·예약 날짜·시간을 확인해 주세요.', { ok: false, code: 'NOT_FOUND' })
   }
   if (matches.length > 1) {
-    throw new ApiError(409, '같은 조건의 예약이 여러 건입니다. 날짜·시간 또는 예약번호를 확인해 주세요.', {
+    throw new ApiError(409, '같은 조건의 예약이 여러 건입니다. 날짜·시간을 확인해 주세요.', {
       ok: false, code: 'MULTIPLE', candidates: matches.map(m => candidateSummary(state, m)),
     })
   }
@@ -538,8 +540,9 @@ export function modifyReservation(state, input, opts = {}) {
   draftMessage(state, b, old, nowMs)
   clearCallReviews(state, b)
 
-  const message = `예약이 변경되었습니다(예약번호 ${b.id}): ${honor(b.name)} ${dateTextKo(b.date)} ${b.time} ${b.num}명 · `
-    + (b.status === '확정' ? `확정 · 좌석 ${namesOf(state, b)}` : b.status === '대기' ? '직원 확인 대기(확정 전)' : b.status)
+  // 안내문에는 좌석(테이블 번호)과 예약번호를 넣지 않는다(응답 JSON의 tables·reservationId 필드로만 제공).
+  const message = `예약이 변경되었습니다: ${honor(b.name)} ${dateTextKo(b.date)} ${b.time} ${b.num}명 · `
+    + (b.status === '확정' ? '확정' : b.status === '대기' ? '직원 확인 대기(확정 전)' : b.status)
   return { ok: true, status: b.status, reservation: b, bookingIndex: index, tables: (b.ids || []).map(id => nameOf(state, id)), message }
 }
 
@@ -548,13 +551,13 @@ export function cancelReservation(state, input, opts = {}) {
   const nowIso = new Date(nowMs).toISOString()
   const qid = input.reservationId ?? input.id
   const hasIdentifier = qid || clean(input.name) || normalizePhone(input.phone)
-  if (!hasIdentifier) throw new ApiError(400, '예약 취소를 위해 예약번호 또는 예약자 성함·연락처가 필요합니다.')
+  if (!hasIdentifier) throw new ApiError(400, '예약 취소를 위해 예약자 성함·연락처가 필요합니다.')
   const matches = findReservations(state, qid ? { reservationId: qid } : {
     name: input.name, phone: input.phone, date: input.date, time: input.time,
   })
   if (!matches.length) throw new ApiError(404, '조건에 맞는 기존 예약을 찾지 못했습니다. 예약자 성함·연락처·예약 날짜·시간을 확인해 주세요.', { ok: false, code: 'NOT_FOUND' })
   if (matches.length > 1) {
-    throw new ApiError(409, '같은 조건의 예약이 여러 건입니다. 날짜·시간 또는 예약번호를 확인해 주세요.', {
+    throw new ApiError(409, '같은 조건의 예약이 여러 건입니다. 날짜·시간을 확인해 주세요.', {
       ok: false, code: 'MULTIPLE', candidates: matches.map(m => candidateSummary(state, m)),
     })
   }
@@ -570,7 +573,7 @@ export function cancelReservation(state, input, opts = {}) {
   draftMessage(state, b, null, nowMs)
   return {
     ok: true, status: '취소', reservation: b, bookingIndex: index,
-    message: `${honor(b.name)}의 ${dateTextKo(b.date)} ${b.time} ${b.num}명 예약(예약번호 ${b.id})이 취소되었습니다.`,
+    message: `${honor(b.name)}의 ${dateTextKo(b.date)} ${b.time} ${b.num}명 예약이 취소되었습니다.`,
   }
 }
 

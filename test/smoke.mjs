@@ -148,6 +148,9 @@ try {
     })
     check('내일 18:30 2명 예약 생성 201 · 확정 · 1번 배정', h1.status === 201 && h1.json.status === '확정' && h1.json.tables?.join(',') === '1번', h1.text)
     hong = h1.json.reservationId
+    check('확정 안내문: 날짜·시간·인원·성함·확정만 담고 좌석·예약번호는 없음',
+      h1.json.message.includes('홍길동님') && h1.json.message.includes('18:30') && h1.json.message.includes('2명') && h1.json.message.includes('확정되었습니다')
+      && !h1.json.message.includes('1번') && !h1.json.message.includes(hong) && !h1.json.message.includes('예약번호') && !h1.json.message.includes('좌석'), h1.json.message)
     const h1b = await req(srv.base, 'POST', '/api/kat/create-reservation', {
       headers: { 'Idempotency-Key': 'idem-create-1' },
       body: { name: '홍길동', phone: '010-1111-2222', date: tomorrow, time: '18:30', num: 2 },
@@ -160,14 +163,19 @@ try {
     check('다음 4명 → 4번 확정', k2.status === 201 && k2.json.status === '확정' && k2.json.tables?.join(',') === '4번', k2.text)
     const k3 = await req(srv.base, 'POST', '/api/kat/create-reservation', { body: { name: '박민수', phone: '010-4444-5555', date: dayAfter, time: '18:00', num: 4 } })
     check('세 번째 4명 → 창가 1+2번 합석 확정', k3.status === 201 && k3.json.status === '확정' && k3.json.tables?.join(',') === '1번,2번', k3.text)
+    check('합석 확정 안내문에도 테이블 번호가 없음', !k3.json.message.includes('1번') && !k3.json.message.includes('2번') && !k3.json.message.includes(k3.json.reservationId), k3.json.message)
     const k4 = await req(srv.base, 'POST', '/api/kat/create-reservation', { body: { name: '조기철', phone: '010-4545-5555', date: dayAfter, time: '18:00', num: 4 } })
     check('네 번째 4명 → 409 자리 없음 + 대체 시간', k4.status === 409 && k4.json.alternatives?.length > 0, k4.text)
 
     const big = await req(srv.base, 'POST', '/api/kat/create-reservation', { body: { name: '단체손님', phone: '010-5555-6666', date: tomorrow, time: '13:00', num: 5, note: '단체 모임' } })
     check('5명 → 직원 확인 대기(대기·미배정)', big.status === 201 && big.json.status === '대기' && big.json.tables.length === 0 && big.json.requiresStaff === true, big.text)
+    check('대기 안내문: 직원 확인 후 연락 안내, 예약번호·좌석 없음',
+      big.json.message.includes('직원 확인') && big.json.message.includes('연락드립니다')
+      && !big.json.message.includes(big.json.reservationId) && !big.json.message.includes('예약번호') && !big.json.message.includes('좌석'), big.json.message)
 
     const noted = await req(srv.base, 'POST', '/api/kat/create-reservation', { body: { name: '창가손님', phone: '010-6666-7777', date: dayAfter, time: '15:00', num: 2, note: '창가 자리 부탁드려요' } })
     check('요청사항 있는 예약 → 대기(직원 확인)', noted.status === 201 && noted.json.status === '대기' && noted.json.requiresStaff === true && noted.json.tables.length === 1, noted.text)
+    check('요청사항 대기 안내문에도 예약번호·좌석 없음', !noted.json.message.includes(noted.json.reservationId) && !noted.json.message.includes('1번') && !noted.json.message.includes('2번') && !noted.json.message.includes('예약번호'), noted.json.message)
 
     const noPhone = await req(srv.base, 'POST', '/api/kat/create-reservation', { body: { name: '번호없음', date: dayAfter, time: '15:00', num: 2 } })
     check('연락처 없는 KAT 예약은 400', noPhone.status === 400)
@@ -187,16 +195,20 @@ try {
   {
     const look = await req(srv.base, 'POST', '/api/kat/cancel-or-modify', { body: { action: 'lookup', name: '홍길동', phone: '010-1111-2222' } })
     check('이름+연락처로 예약 조회', look.status === 200 && look.json.found === true && look.json.reservations?.[0]?.reservationId === hong, look.text)
+    check('조회 안내문에는 좌석·예약번호 없음(JSON reservationId는 유지)', look.json.reservations[0].reservationId === hong && look.json.reservations[0].tables === '1번' && !look.json.message.includes('좌석') && !look.json.message.includes(hong), look.json.message)
     const wrong = await req(srv.base, 'POST', '/api/kat/cancel-or-modify', { body: { action: 'lookup', name: '홍길동', phone: '010-9999-9999' } })
     check('다른 연락처로는 조회 안 됨(404)', wrong.status === 404)
 
     const mod = await req(srv.base, 'POST', '/api/kat/cancel-or-modify', { body: { action: 'modify', name: '홍길동', phone: '010-1111-2222', newTime: '19:00' } })
     check('예약 시간 변경 → 19:00 확정 유지', mod.status === 200 && mod.json.date === tomorrow && mod.json.time === '19:00' && mod.json.status === '확정', mod.text)
+    check('변경 안내문에는 좌석·예약번호 없음', mod.json.message.includes('19:00') && mod.json.message.includes('확정')
+      && !mod.json.message.includes(hong) && !mod.json.message.includes('예약번호') && !mod.json.message.includes('1번') && !mod.json.message.includes('좌석'), mod.json.message)
     const modBig = await req(srv.base, 'POST', '/api/kat/cancel-or-modify', { body: { action: 'modify', reservationId: hong, newNum: 5 } })
     check('인원 5명으로 변경 → 직원 확인 대기', modBig.status === 200 && modBig.json.status === '대기' && modBig.json.num === 5)
 
     const cancel = await req(srv.base, 'POST', '/api/kat/cancel-or-modify', { body: { action: 'cancel', name: '홍길동', phone: '010-1111-2222' } })
     check('예약 취소 → 상태 취소', cancel.status === 200 && cancel.json.status === '취소', cancel.text)
+    check('취소 안내문에는 예약번호 없음', cancel.json.message.includes('취소되었습니다') && !cancel.json.message.includes(hong) && !cancel.json.message.includes('예약번호'), cancel.json.message)
     const cancelAgain = await req(srv.base, 'POST', '/api/kat/cancel-or-modify', { body: { action: 'cancel', name: '홍길동', phone: '010-1111-2222' } })
     check('이미 취소된 예약 재취소는 404', cancelAgain.status === 404)
 

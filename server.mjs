@@ -317,7 +317,7 @@ async function handleCancelOrModify(req, res) {
       reservations,
       message: reservations.length > 1
         ? `같은 조건의 예약이 ${reservations.length}건입니다. 날짜·시간을 확인해 주세요: ${reservations.map(r => `${r.date} ${r.time} ${r.num}명(${r.status})`).join(' / ')}`
-        : `${reservations[0].name}님의 예약을 찾았습니다: ${reservations[0].date} ${reservations[0].time} ${reservations[0].num}명 · ${reservations[0].status} · 좌석 ${reservations[0].tables}.`,
+        : `${reservations[0].name}님의 예약을 찾았습니다: ${reservations[0].date} ${reservations[0].time} ${reservations[0].num}명 · ${reservations[0].status}.`,
     }
     if (key) {
       const saved = await repo.mutate(state => {
