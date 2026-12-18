@@ -1,0 +1,24 @@
+section>.box,section>.alert,.sub,.hero{margin-top:20px}aside{overflow:auto}.floor{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;background-color:#f6f9fe;background-image:radial-gradient(#d6e2f4 1px,transparent 1px);background-size:16px 16px;padding:24px;border-radius:16px;margin:16px 0}.tile{flex-direction:column;border:1px solid #bfd1ea;background:white;color:#1b4779;padding:12px 4px;gap:2px;box-shadow:0 4px 0 #dae5f4;min-height:103px;overflow-wrap:anywhere}.tile b{color:#057c68}.tile span{font-size:17px}.used,.hold{background:#e3efff;color:#1552bf;border-color:#78a7fc}.used b{color:#1756ca}.soon,.alert{background:#fff5e0;color:#84490b;border-color:#ffc66b}.soon b{color:#94530f}.danger,.red{background:#ffebeb;color:#a42536;border-color:#f69393}.danger b,.danger small{color:#a42536}.alert,.ok{margin:12px 0;padding:14px;border-radius:12px}.ok{color:#046756;background:#e6faf2}.slot{border:1px dashed #c4d3e6;min-height:90px;border-radius:12px;color:#496184}.scroll{overflow:auto;max-height:65vh}table{border-collapse:separate;border-spacing:3px;width:100%}td,th{background:#f4f7fc;text-align:center;min-width:95px;padding:5px}th{position:sticky;top:0;background:#e8eef8;z-index:1}th:first-child{left:0;min-width:65px}tr:first-child th:first-child{z-index:2}summary{cursor:pointer;padding:14px 0}details{border-bottom:1px solid #dfe7f2}dialog{overscroll-behavior:contain}dialog label{margin:7px 0}dialog .fields{gap:12px}.chat{height:28vh}.hero{padding:20px 30px}.hero h2{font-size:22px}.hero p{margin-bottom:10px}#check button{font-size:14px}section>.line .wrap{justify-content:end}h1{white-space:nowrap}header b{overflow-wrap:anywhere}nav button{flex:none}
+@media(max-width:820px){nav button{width:auto}nav{display:grid;grid-template-columns:repeat(4,1fr)}nav button{margin:0;padding:4px;font-size:13px}section>.line .wrap button{font-size:14px;padding:8px}h1{font-size:21px}.floor{gap:8px;padding:10px}.tile span,.tile b{font-size:14px}.tile small{font-size:12px}.tile{min-height:92px}.box{padding:12px}section>.line .wrap{gap:4px}.hero{padding:16px}.hero h2{font-size:19px}}
+.joinActions{display:flex;align-items:center;flex-wrap:wrap;justify-content:flex-end;gap:4px}
+.joinActions button{padding:7px 10px;font-size:14px;color:#1756ca}
+.joinGrid{padding:12px;gap:12px}
+.joinGrid .tile[aria-pressed=true]{color:white;background:#215de8;border-color:#164bbe;box-shadow:0 4px 0 #143a96}
+.joinGrid .tile[aria-pressed=true] :is(b,small){color:white}
+.joinGrid .tile[aria-pressed=true] span:before{content:"✓ "}
+.joinFoot{position:sticky;bottom:-1px;background:white;padding:10px 0 1px}
+#joinSave:disabled{background:#e7ebf4;color:#62728a;cursor:default}
+@media(max-width:480px){.line:has(.joinActions){flex-wrap:wrap}.joinActions button{padding:6px}.joinGrid{padding:6px;gap:7px}}
+.floorDate{display:flex;gap:6px;align-items:center;margin:14px 0;flex-wrap:wrap}
+.floorDate input{margin:0;width:170px;padding:8px;font-size:16px}
+.floorDate button{font-size:14px;padding:9px 12px;white-space:nowrap}
+.dated.reserved{background:#edf4ff;border-color:#91b8fc}
+.tile.dated small{font-variant-numeric:tabular-nums;color:#254776}
+.tile.dated.danger small{color:#982634}
+@media(max-width:520px){.floorDate{gap:4px}.floorDate button{padding:9px 6px;font-size:13px}.floorDate input{flex:1;min-width:130px;font-size:14px;padding:8px 3px}.dated small{line-height:1.35}}
+.quick{display:flex;flex-wrap:wrap;gap:9px;margin:16px 0}.quick button{flex:auto}
+.food{display:grid;grid-template-columns:minmax(0,1fr) 72px 34px;align-items:center;gap:5px}
+#ticket{border-radius:6px;border:1px dashed #8192aa;margin:15px 0;padding:16px;overflow-wrap:anywhere;background:#fcfcf8}
+#ticket .line{margin:8px 0}#ticket hr{border:0;border-top:1px dashed #8494ac}
+@media(max-width:820px){nav{grid-template-columns:repeat(3,1fr)}.quick button{font-size:14px;padding:10px 6px}}
+@media print{body{background:white}body>aside,body>main,dialog>*:not(#ticket){display:none!important}dialog:has(#ticket){display:block;position:static;width:100%;max-height:none;overflow:visible;padding:0;margin:0}dialog::backdrop{background:white}#ticket{color:black;border:none;background:white;margin:0;padding:0}}

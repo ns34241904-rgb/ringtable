@@ -1,0 +1,27 @@
+# Render Blueprint — 무료 웹 서비스로 먼저 테스트 배포
+# 사용법: https://render.com → New → Blueprint → 이 저장소 선택 (또는 수동 Web Service 생성 시 build: npm install, start: npm start)
+services:
+  - type: web
+    name: ringtable-app
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: 22.11.0
+      # JSON 파일 저장 위치 (무료 인스턴스는 재시작 시 파일 시스템이 초기화될 수 있음)
+      - key: DATA_DIR
+        value: ./data
+      # 아래 값들은 Render 대시보드에서 직접 입력(sync: false)
+      - key: KAT_WEBHOOK_SECRET
+        sync: false
+      - key: KAT_TOOL_TOKEN
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_SSL
+        sync: false

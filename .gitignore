@@ -1,0 +1,9 @@
+node_modules/
+data/ringtable.json
+data/*.tmp
+data/recordings/*
+!data/recordings/.gitkeep
+data-test*
+.env
+.env.*
+*.log
