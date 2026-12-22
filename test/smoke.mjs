@@ -76,6 +76,8 @@ const ttsSafe = s => {
   return !/\d{1,2}:\d{2}/.test(t) && !/\d+\s*(명|분|석|번|건)/.test(t)
     && !/[~·()+\/]/.test(t)
 }
+// 시각 바로 뒤에 '인원' 없이 순우리말 인원이 붙으면('오후 일곱 시 두 분') '몇 시 몇 분'으로 잘못 들릴 수 있다.
+const timePeopleSafe = s => !/(시|반)\s+(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*분/.test(String(s ?? ''))
 
 const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ringtable-smoke-'))
 const port = 18000 + Math.floor(Math.random() * 1000)
@@ -129,6 +131,8 @@ try {
     check('빈자리 안내문은 한글 구어체(숫자·콜론 없음): 오후 여섯 시·두 분',
       a.json.message.includes(spokenDate(tomorrow)) && a.json.message.includes('오후 여섯 시') && a.json.message.includes('두 분')
       && ttsSafe(a.json.message) && !a.json.message.includes(':'), a.json.message)
+    check('빈자리 안내문: 시각 뒤 "인원"을 붙여 몇 시 몇 분과 구분',
+      a.json.message.includes('오후 여섯 시 인원 두 분') && timePeopleSafe(a.json.message), a.json.message)
     const t3 = a.json.tables?.find(t => t.id === 3)
     const t4 = a.json.tables?.find(t => t.id === 4)
     check('3번(4인)은 17:30 기준 예약과 겹쳐 불가, 4번은 가능', t3 && t3.available === false && t4 && t4.available === true)
@@ -176,6 +180,8 @@ try {
       h1.json.message.includes('홍길동님') && h1.json.message.includes(spokenDate(tomorrow)) && h1.json.message.includes('오후 여섯 시 반') && h1.json.message.includes('두 분') && h1.json.message.includes('확정되었습니다')
       && ttsSafe(h1.json.message) && !h1.json.message.includes(':')
       && !h1.json.message.includes('1번') && !h1.json.message.includes(hong) && !h1.json.message.includes('예약번호') && !h1.json.message.includes('좌석'), h1.json.message)
+    check('확정 안내문: 시각 뒤 "인원"을 붙여 몇 시 몇 분과 구분',
+      h1.json.message.includes('오후 여섯 시 반 인원 두 분') && timePeopleSafe(h1.json.message), h1.json.message)
     check('JSON 필드 date·time·num은 기계 형식 그대로 유지', h1.json.time === '18:30' && h1.json.num === 2 && h1.json.date === tomorrow)
     const h1b = await req(srv.base, 'POST', '/api/kat/create-reservation', {
       headers: { 'Idempotency-Key': 'idem-create-1' },
@@ -255,6 +261,10 @@ try {
     check('예약 취소 → 상태 취소', cancel.status === 200 && cancel.json.status === '취소', cancel.text)
     check('취소 안내문에는 예약번호 없음', cancel.json.message.includes('취소되었습니다') && !cancel.json.message.includes(hong) && !cancel.json.message.includes('예약번호'), cancel.json.message)
     check('취소 안내문 한글 구어체: 다섯 분·날짜·숫자 없음', cancel.json.message.includes('다섯 분') && cancel.json.message.includes(spokenDate(tomorrow)) && ttsSafe(cancel.json.message), cancel.json.message)
+    check('조회·변경·취소 안내문도 시각 뒤 "인원" 표기(timePeopleSafe)',
+      look.json.message.includes('오후 여섯 시 반 인원 두 분') && mod.json.message.includes('오후 일곱 시 인원 두 분')
+      && cancel.json.message.includes('인원 다섯 분') && [look, mod, modBig, cancel].every(r => timePeopleSafe(r.json.message)),
+      [look.json.message, mod.json.message, cancel.json.message].join(' | '))
     const cancelAgain = await req(srv.base, 'POST', '/api/kat/cancel-or-modify', { body: { action: 'cancel', name: '홍길동', phone: '010-1111-2222' } })
     check('이미 취소된 예약 재취소는 404', cancelAgain.status === 404)
 

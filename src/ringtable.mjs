@@ -320,13 +320,13 @@ export function checkAvailability(state, input, nowMs = Date.now()) {
   const alts = available ? [] : suggestAlternatives(state, { date, time, num, duration: dur }, null, nowMs)
   let message
   if (available) {
-    message = `${dateTextKo(date)} ${timeTextKo(time)} ${peopleKo(num)} 예약이 가능합니다. 배정 가능한 자리는 ${assignable.map(a => `${tableKo(a.name)} 테이블 ${seatKo(a.seats)}`).join(', ')}입니다.`
+    message = `${dateTextKo(date)} ${timeTextKo(time)} 인원 ${peopleKo(num)} 예약이 가능합니다. 배정 가능한 자리는 ${assignable.map(a => `${tableKo(a.name)} 테이블 ${seatKo(a.seats)}`).join(', ')}입니다.`
     if (staffBySize) message += ` 한 테이블 최대 ${seatKo(maxCap)}이라 ${peopleKo(num)}은 직원 확인 후 확정됩니다. 직원 확인 대기로 접수할 수 있습니다.`
     else if (num >= Number(state.party || 8)) message += ` ${peopleKo(state.party)} 이상 단체는 직원 확인이 필요합니다.`
   } else if (staffBySize) {
-    message = `${dateTextKo(date)} ${timeTextKo(time)} ${peopleKo(num)}은 한 테이블 최대 ${seatKo(maxCap)}이라 자동 배정이 어렵습니다. 직원 확인 대기로 접수할 수 있습니다.` + (num >= Number(state.party || 8) ? ` ${peopleKo(state.party)} 이상 단체입니다.` : '')
+    message = `${dateTextKo(date)} ${timeTextKo(time)} 인원 ${peopleKo(num)}은 한 테이블 최대 ${seatKo(maxCap)}이라 자동 배정이 어렵습니다. 직원 확인 대기로 접수할 수 있습니다.` + (num >= Number(state.party || 8) ? ` ${peopleKo(state.party)} 이상 단체입니다.` : '')
   } else {
-    message = `${dateTextKo(date)} ${timeTextKo(time)} ${peopleKo(num)}은 자동 배정 가능한 자리가 없습니다.` + (alts.length ? ` 가능한 시간은 ${altsKo(alts)}입니다.` : '')
+    message = `${dateTextKo(date)} ${timeTextKo(time)} 인원 ${peopleKo(num)}은 자동 배정 가능한 자리가 없습니다.` + (alts.length ? ` 가능한 시간은 ${altsKo(alts)}입니다.` : '')
   }
 
   return {
@@ -409,8 +409,8 @@ export function createReservation(state, input, opts = {}) {
   // 손님에게 그대로 읽어 줄 안내문(message)에는 좌석(테이블 번호)과 영문 예약번호를 넣지 않고,
   // 숫자·기호도 음성(TTS)이 헷갈리지 않게 한글 구어체로 풀어 쓴다. 좌석·예약번호는 응답 JSON의 tables·reservationId 필드로만 제공한다.
   const message = status === '확정'
-    ? `${honor(name)}, ${dateTextKo(date)} ${timeTextKo(time)} ${peopleKo(num)} 예약이 확정되었습니다.`
-    : `${honor(name)}의 ${dateTextKo(date)} ${timeTextKo(time)} ${peopleKo(num)} 예약 요청을 접수했습니다. ${exceptionSummary(state, b)} 사유로 직원 확인 후 확정되며, 아직 확정된 예약이 아닙니다. 매장에서 확인한 뒤 연락드립니다.`
+    ? `${honor(name)}, ${dateTextKo(date)} ${timeTextKo(time)} 인원 ${peopleKo(num)} 예약이 확정되었습니다.`
+    : `${honor(name)}의 ${dateTextKo(date)} ${timeTextKo(time)} 인원 ${peopleKo(num)} 예약 요청을 접수했습니다. ${exceptionSummary(state, b)} 사유로 직원 확인 후 확정되며, 아직 확정된 예약이 아닙니다. 매장에서 확인한 뒤 연락드립니다.`
 
   return { ok: true, status, reservation: b, bookingIndex: index, tables: (b.ids || []).map(id => nameOf(state, id)), requiresStaff: staffNeeded, message }
 }
@@ -556,7 +556,7 @@ export function modifyReservation(state, input, opts = {}) {
   const statusText = b.status === '확정' ? '확정되었습니다'
     : b.status === '대기' ? '직원 확인 대기 상태이며 아직 확정되지 않았습니다'
       : `${b.status} 상태입니다`
-  const message = `예약이 변경되었습니다. ${honor(b.name)}, ${dateTextKo(b.date)} ${timeTextKo(b.time)} ${peopleKo(b.num)}, ${statusText}.`
+  const message = `예약이 변경되었습니다. ${honor(b.name)}, ${dateTextKo(b.date)} ${timeTextKo(b.time)} 인원 ${peopleKo(b.num)}, ${statusText}.`
   return { ok: true, status: b.status, reservation: b, bookingIndex: index, tables: (b.ids || []).map(id => nameOf(state, id)), message }
 }
 
@@ -587,7 +587,7 @@ export function cancelReservation(state, input, opts = {}) {
   draftMessage(state, b, null, nowMs)
   return {
     ok: true, status: '취소', reservation: b, bookingIndex: index,
-    message: `${honor(b.name)}의 ${dateTextKo(b.date)} ${timeTextKo(b.time)} ${peopleKo(b.num)} 예약이 취소되었습니다.`,
+    message: `${honor(b.name)}의 ${dateTextKo(b.date)} ${timeTextKo(b.time)} 인원 ${peopleKo(b.num)} 예약이 취소되었습니다.`,
   }
 }
 
