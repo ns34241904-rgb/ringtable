@@ -185,7 +185,7 @@ async function pollState(){if(!serverOnline){loadServerState();return}if(serverB
   render(page)}}
  catch{if(serverOnline){serverOnline=false;render(page)}}}
 let page=0,selected=day()
-const titles=['대시보드','예약 관리','통화 기록','매장 정보','응대 설정','매장 배치도','시간별 현황','고객 관리'],btn=(t,f,c='outline')=>`<button type="button" class="${c}" onclick="${f}">${t}</button>`,tag=(t,c='')=>`<span class="tag ${c}">${t}</span>`,empty=t=>'<div class="empty">'+t+'</div>',line=(a,b)=>'<div class="line">'+a+b+'</div>'
+const titles=['통합관리','예약 관리','통화 기록','매장 정보','응대 설정','매장 배치도','시간별 현황','고객 관리'],btn=(t,f,c='outline')=>`<button type="button" class="${c}" onclick="${f}">${t}</button>`,tag=(t,c='')=>`<span class="tag ${c}">${t}</span>`,empty=t=>'<div class="empty">'+t+'</div>',line=(a,b)=>'<div class="line">'+a+b+'</div>'
 $('strong').innerHTML='<i>'+icon(0)+'</i>링테이블'
 function books(d,all=false){return db.book.map((v,i)=>({...v,i})).filter(b=>b.date===d&&(all||!['취소','노쇼'].includes(b.status))).sort((a,b)=>a.time.localeCompare(b.time))}
 function calls(limit){return db.calls.slice(0,limit).map(callRow).join('')||empty('아직 통화 기록이 없습니다.')}
