@@ -316,6 +316,18 @@ function joinInfoFor(t,d){
  }
  return {id:pick._key,num:Number(pick.num)||0,name:pick.name||'손님',status:pick.status,color:all.indexOf(pick)%JOIN_PALETTE.length,more:mine.length-1,tables:pick.ids.slice()}
 }
+function joinGroupList(){
+ const m=new Map()
+ for(const t of db.tables){const g=String(t.group||'').trim();if(!g)continue;if(!m.has(g))m.set(g,[]);m.get(g).push(t)}
+ return [...m].filter(([,list])=>list.length>=2).map(([name,list])=>({name,ids:list.map(t=>t.id)}))
+}
+function joinGroupInfoFor(t,d){
+ const name=String(t.group||'').trim();if(!name)return null
+ const list=joinGroupList(),idx=list.findIndex(g=>g.name===name)
+ if(idx<0)return null
+ const color=(joinBookings(d).length+idx)%JOIN_PALETTE.length
+ return {name,ids:list[idx].ids,color,more:list[idx].ids.length-1}
+}
 function floorLayout(){
  const maxPos=Math.max(-1,...db.tables.map(t=>{const p=Number(t.pos);return Number.isFinite(p)?p:-1}))
  const count=Math.max(6,maxPos+1)+(arranging?3:0)
@@ -331,12 +343,12 @@ function floorLayout(){
  return out
 }
 function tile(t){
- const d=floorDate(),shape=tileShape(t),span=tileSpan(t),seats=Number(t.seats)||0,join=joinInfoFor(t,d)
- const cls=['tile','shape-'+shape,span>1?'s'+span:'',seats<=2&&shape!=='room'&&shape!=='bar'?'compact':'',join?'joined jc'+join.color:''].filter(Boolean)
- const attrs=' data-tid="'+esc(t.id)+'"'+(join?' data-join="'+esc(join.id)+'" data-jc="'+join.color+'"':'')
+ const d=floorDate(),shape=tileShape(t),span=tileSpan(t),seats=Number(t.seats)||0,join=joinInfoFor(t,d),group=join?null:joinGroupInfoFor(t,d)
+ const cls=['tile','shape-'+shape,span>1?'s'+span:'',seats<=2&&shape!=='room'&&shape!=='bar'?'compact':'',join?'joined jc'+join.color:group?'joined jgroup jc'+group.color:''].filter(Boolean)
+ const attrs=' data-tid="'+esc(t.id)+'"'+(join?' data-join="'+esc(join.id)+'" data-jc="'+join.color+'"':group?' data-join-group="'+esc(group.name)+'" data-jgc="'+group.color+'"':'')
  const head='<span class="thead"><span class="tname">'+esc(t.name)+'</span><span class="tcap'+(seats>=5?' hot':'')+'">'+seats+'인</span>'+(shape==='room'?'<em class="tbadge room">룸</em>':shape==='bar'?'<em class="tbadge bar">바</em>':'')+'</span>'
  const dots=shape==='round'?'':'<span class="dots" aria-hidden="true">'+Array.from({length:Math.max(1,Math.min(seats,12))},()=>'<span class="dot"></span>').join('')+(seats>12?'<span class="dotmore">+'+(seats-12)+'</span>':'')+'</span>'
- const jtag=join?'<em class="jtag" title="합석 · '+esc(join.tables.map(id=>nameOf(id)).join(' + '))+' · '+esc(join.name)+'">합석 · '+join.num+'명 '+esc(join.name)+(join.status==='대기'?' (대기)':'')+(join.more?' +'+join.more:'')+'</em>':''
+ const jtag=join?'<em class="jtag" title="합석 · '+esc(join.tables.map(id=>nameOf(id)).join(' + '))+' · '+esc(join.name)+'">합석 · '+join.num+'명 '+esc(join.name)+(join.status==='대기'?' (대기)':'')+(join.more?' +'+join.more:'')+'</em>':group&&!arranging?'<em class="jtag group" title="합석 그룹 · '+esc(group.name)+' · '+esc(group.ids.map(nameOf).join(' + '))+' (예약 전 설정)">'+esc(group.name)+'</em>':''
  if(!arranging&&page===5){
   const list=floorEntries(t.id),today=selected===day(),cur=today&&occupying(t.id)
   const risk=list.some(b=>issue(b)), soon=today&&list.some(upcoming), overdue=list.some(late)
@@ -364,17 +376,17 @@ function drawJoinBridges(){
   const floorEl=document.querySelector('main .floor')
   if(!floorEl||typeof floorEl.getBoundingClientRect!=='function'||typeof floorEl.querySelectorAll!=='function'||typeof document.createElementNS!=='function')return
   const old=floorEl.querySelector('svg.jbridges');if(old&&old.remove)old.remove()
-  const tiles=[...floorEl.querySelectorAll('.tile[data-join]')]
-  if(tiles.length<2)return
+  const groupTiles=[...floorEl.querySelectorAll('.tile[data-join-group]')]
+  const bookTiles=[...floorEl.querySelectorAll('.tile[data-join]')]
+  if(groupTiles.length<2&&bookTiles.length<2)return
   const fr=floorEl.getBoundingClientRect();if(!fr.width||!fr.height)return
-  const groups=new Map()
-  tiles.forEach(el=>{const k=el.dataset.join;if(!k)return;if(!groups.has(k))groups.set(k,[]);groups.get(k).push(el)})
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg')
   svg.setAttribute('class','jbridges');svg.setAttribute('aria-hidden','true');svg.setAttribute('viewBox','0 0 '+fr.width+' '+fr.height)
   let drew=false
-  for(const [,els] of groups){
-   if(els.length<2)continue
-   const col=JOIN_PALETTE[Number(els[0].dataset.jc)||0]||JOIN_PALETTE[0]
+  const drawSet=(els,colorKey,dashed)=>{
+   if(els.length<2)return
+   const col=JOIN_PALETTE[Number(els[0].dataset[colorKey])||0]||JOIN_PALETTE[0]
+   const el=(tag,attrs)=>{const n=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const k in attrs)n.setAttribute(k,attrs[k]);svg.appendChild(n)}
    for(let i=0;i<els.length-1;i++){
     const a=els[i].getBoundingClientRect(),b=els[i+1].getBoundingClientRect()
     const ax1=a.left-fr.left,ay1=a.top-fr.top,ax2=a.right-fr.left,ay2=a.bottom-fr.top
@@ -386,14 +398,17 @@ function drawJoinBridges(){
     if(yOverlap>16&&hgap<=32){const y=(Math.max(ay1,by1)+Math.min(ay2,by2))/2;if(bx1>=ax2){x1=ax2;x2=bx1}else{x1=ax1;x2=bx2}y1=y2=y}
     else if(xOverlap>16&&vgap<=32){const x=(Math.max(ax1,bx1)+Math.min(ax2,bx2))/2;if(by1>=ay2){y1=ay2;y2=by1}else{y1=ay1;y2=by2}x1=x2=x}
     else continue
-    const el=(tag,attrs)=>{const n=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const k in attrs)n.setAttribute(k,attrs[k]);svg.appendChild(n)}
-    el('line',{x1,y1,x2,y2,stroke:'#ffffff','stroke-width':10,'stroke-linecap':'round'})
-    el('line',{x1,y1,x2,y2,stroke:col,'stroke-width':5.5,'stroke-linecap':'round'})
+    const cap=dashed?'butt':'round', dash=dashed?{'stroke-dasharray':'9 7'}:{}
+    el('line',Object.assign({x1,y1,x2,y2,stroke:'#ffffff','stroke-width':10,'stroke-linecap':cap},dash))
+    el('line',Object.assign({x1,y1,x2,y2,stroke:col,'stroke-width':5.5,'stroke-linecap':cap},dash))
     el('circle',{cx:x1,cy:y1,r:5.5,fill:col,stroke:'#ffffff','stroke-width':2})
     el('circle',{cx:x2,cy:y2,r:5.5,fill:col,stroke:'#ffffff','stroke-width':2})
     drew=true
    }
   }
+  const collect=(tiles,key)=>{const groups=new Map();tiles.forEach(el=>{const k=el.dataset[key];if(!k)return;if(!groups.has(k))groups.set(k,[]);groups.get(k).push(el)});return groups}
+  for(const [,els] of collect(groupTiles,'joinGroup'))drawSet(els,'jgc',true)
+  for(const [,els] of collect(bookTiles,'join'))drawSet(els,'jc',false)
   if(drew)floorEl.appendChild(svg)
  }catch{}
 }

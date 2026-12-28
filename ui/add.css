@@ -64,6 +64,10 @@ section>.box,section>.alert,.sub,.hero{margin-top:20px}aside{overflow:auto}.floo
 .tile.jc2{--jc:#db2777;--jbg:#ffe8f2;--jsh:#f6a9cc;--jtx:#9d174d}
 .tile.jc3{--jc:#c2410c;--jbg:#ffefe2;--jsh:#f6bd97;--jtx:#9a3412}
 .tile .jtag{font-style:normal;display:inline-block;max-width:100%;margin-top:2px;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:800;line-height:1.35;color:var(--jtx);background:var(--jbg);border:1px solid var(--jc);white-space:normal;overflow-wrap:anywhere}
+/* 수동 합석 그룹: 합석 예약이 없어도 같은 group 2개 이상이면 색 테두리·점선 연결선·그룹명 배지 */
+.tile.joined.jgroup{border-width:2px}
+.tile.joined.jgroup.shape-rect,.tile.joined.jgroup.shape-round{box-shadow:0 0 0 2px var(--jbg),0 4px 0 var(--jsh)}
+.tile .jtag.group{border-style:dashed;font-weight:700}
 @media(max-width:820px){
 .tile .thead{gap:2px 4px;font-size:14px}
 .tile .tname{font-size:14px}

@@ -339,6 +339,73 @@ try {
     check('단독 예약(ids 1개)은 합석 해제를 막지 않음', getEl('#joinClear').disabled === false)
     vm.runInContext('modal.close()', ctx)
   }
+
+  console.log('\n[UI-10] 매장 배치도: 합석 예약이 없어도 수동 합석 그룹(같은 group 2개 이상)에 색 테두리·연결 대상·그룹명 배지 표시')
+  {
+    const tileOf = (s, id) => { const m = s.match(new RegExp('<button[^>]*data-tid="' + id + '"[^>]*>[\\s\\S]*?</button>')); return m ? m[0] : '' }
+    vm.runInContext(`db.tables=[{id:1,seats:2,name:'1번',pos:0,group:'합석 1'},{id:2,seats:2,name:'2번',pos:1,group:'창가'},{id:3,seats:4,name:'3번',pos:2,group:''},{id:4,seats:4,name:'4번',pos:3,group:'합석 1'},{id:5,seats:6,name:'5번',pos:4,group:'',shape:'auto'}]`, ctx)
+    vm.runInContext(`db.book=[]; arranging=false; selected=day(); render(5)`, ctx)
+    const html = getEl('section').innerHTML
+    const t1 = tileOf(html, 1), t4 = tileOf(html, 4), t2 = tileOf(html, 2), t3 = tileOf(html, 3), t5 = tileOf(html, 5)
+    check('예약 0건에서 합석 1의 1번·4번: 그룹 색 테두리(jc0) + 브리지 대상 속성(data-join-group·data-jgc)', /class="tile shape-rect compact joined jgroup jc0 dated" data-tid="1" data-join-group="합석 1" data-jgc="0"/.test(html) && /class="tile shape-rect joined jgroup jc0 dated" data-tid="4" data-join-group="합석 1" data-jgc="0"/.test(html), t1.slice(0, 240) + ' / ' + t4.slice(0, 240))
+    check('수동 합석 그룹 배지: 그룹명(합석 1) + 안내 title, 두 테이블 모두 표시', t1.includes('<em class="jtag group" title="합석 그룹 · 합석 1 · 1번 + 4번 (예약 전 설정)">합석 1</em>') && t4.includes('<em class="jtag group" title="합석 그룹 · 합석 1 · 1번 + 4번 (예약 전 설정)">합석 1</em>'), t1.slice(0, 320))
+    check('혼자만 같은 그룹인 2번(창가): 수동 합석 테두리·배지·속성 없음', !t2.includes('joined') && !t2.includes('jgroup') && !t2.includes('jtag') && !/data-tid="2"[^>]*data-join-group/.test(html), t2.slice(0, 240))
+    check('그룹 없는 3번·5번도 수동 합석 표시 없음', !/data-tid="[35]"[^>]*data-join-group/.test(html) && !t3.includes('jgroup') && !t5.includes('jgroup') && !t3.includes('jtag') && !t5.includes('jtag'))
+
+    vm.runInContext(`selected='${tomorrow}'; render(5)`, ctx)
+    const htmlTomorrow = getEl('section').innerHTML
+    check('다른 날짜(내일)에도 예약 0건이면 수동 합석 그룹 색·배지 동일(jc0)', /data-tid="1" data-join-group="합석 1" data-jgc="0"/.test(htmlTomorrow) && (htmlTomorrow.match(/class="jtag group"[^>]*>합석 1<\/em>/g) || []).length === 2, htmlTomorrow.slice(0, 240))
+
+    vm.runInContext(`selected=day(); db.book=[{id:'bk_m1',name:'김민수',date:day(),time:'19:00',duration:600,num:6,ids:[1,4],status:'이용 중',src:'전화'}]; render(5)`, ctx)
+    const htmlBook = getEl('section').innerHTML
+    const b1 = tileOf(htmlBook, 1), b4 = tileOf(htmlBook, 4)
+    check('합석 예약이 있으면 예약 표시 우선: data-join·data-jc + 예약 배지(합석 · 6명 김민수), 수동 그룹 속성·배지 숨김', /data-tid="1" data-join="bk_m1" data-jc="0"/.test(htmlBook) && /data-tid="4" data-join="bk_m1" data-jc="0"/.test(htmlBook) && !htmlBook.includes('data-join-group') && b1.includes('>합석 · 6명 김민수<') && b4.includes('>합석 · 6명 김민수<') && !b1.includes('jtag group') && !b1.includes('jgroup'), b1.slice(0, 280))
+
+    vm.runInContext(`db.tables.find(t=>t.id===5).group='합석 1'; render(5)`, ctx)
+    const htmlMix = getEl('section').innerHTML
+    const m5 = tileOf(htmlMix, 5)
+    check('합석 예약에 포함되지 않은 같은 그룹 테이블(5번)은 수동 그룹 표시 유지 + 예약 색과 겹치지 않는 색(jc1)', /data-tid="5" data-join-group="합석 1" data-jgc="1"/.test(htmlMix) && m5.includes('jgroup jc1') && m5.includes('>합석 1</em>') && !/data-tid="[14]" data-join-group/.test(htmlMix), m5.slice(0, 280))
+    vm.runInContext(`db.tables.find(t=>t.id===5).group=''; db.book=[]; render(5)`, ctx)
+
+    vm.runInContext(`arranging=true; render(5)`, ctx)
+    const htmlEdit = getEl('section').innerHTML
+    const e1 = tileOf(htmlEdit, 1), e4 = tileOf(htmlEdit, 4), e2 = tileOf(htmlEdit, 2)
+    check('배치 편집 중에도 합석 1의 1번·4번에 그룹 색 클래스·브리지 대상 속성 유지', e1.includes('joined jgroup jc0') && e4.includes('joined jgroup jc0') && /data-tid="1" data-join-group="합석 1" data-jgc="0"/.test(htmlEdit) && /data-tid="4" data-join-group="합석 1" data-jgc="0"/.test(htmlEdit), e1.slice(0, 240))
+    check('편집 중에는 기존 하단 그룹명(small 합석 1)과 중복되지 않게 그룹 배지(jtag group) 생략', e1.includes('<small>합석 1</small>') && e4.includes('<small>합석 1</small>') && !htmlEdit.includes('jtag group'), e1.slice(0, 280))
+    check('편집 중에도 단독 그룹(2번 창가)은 색 테두리 없음(기존 small 표시만)', !e2.includes('joined') && !e2.includes('jgroup') && e2.includes('<small>창가</small>'), e2.slice(0, 240))
+    vm.runInContext(`arranging=false; render(5)`, ctx)
+  }
+
+  console.log('\n[UI-11] 연결선 그리기(drawJoinBridges): 1번·4번처럼 세로로 인접한 수동 그룹은 점선, 합석 예약은 굵은 실선')
+  {
+    const bridge = vm.runInContext(`(()=>{
+      const mk=tag=>({tag,attrs:{},children:[],setAttribute(k,v){this.attrs[k]=v},appendChild(c){this.children.push(c)}})
+      const T=(x,y,w,h,ds)=>({dataset:ds,getBoundingClientRect:()=>({left:x,top:y,right:x+w,bottom:y+h})})
+      const oldQ=document.querySelector, oldC=document.createElementNS
+      const run=tiles=>{
+        const created=[]
+        const floorEl={querySelector(){return null},querySelectorAll(sel){return sel.includes('data-join-group')?tiles.filter(t=>t.dataset.joinGroup):sel.includes('data-join')?tiles.filter(t=>t.dataset.join):[]},getBoundingClientRect(){return {left:0,top:0,width:360,height:400}},appendChild(svg){created.push(svg)}}
+        document.querySelector=()=>floorEl
+        document.createElementNS=(ns,tag)=>mk(tag)
+        page=5
+        drawJoinBridges()
+        document.querySelector=oldQ
+        document.createElementNS=oldC
+        const svg=created[0]
+        if(!svg)return {lines:0,circles:0}
+        return {lines:svg.children.filter(c=>c.tag==='line').map(c=>({stroke:c.attrs.stroke,dash:c.attrs['stroke-dasharray']||'',x1:c.attrs.x1,y1:c.attrs.y1,x2:c.attrs.x2,y2:c.attrs.y2})),circles:svg.children.filter(c=>c.tag==='circle').length}
+      }
+      const manual=run([T(10,10,108,86,{joinGroup:'합석 1',jgc:'0'}),T(10,104,108,103,{joinGroup:'합석 1',jgc:'0'})])
+      const booked=run([T(10,10,108,86,{join:'bk_x',jc:'1'}),T(126,10,108,86,{join:'bk_x',jc:'1'})])
+      const both=run([T(10,10,108,86,{joinGroup:'합석 1',jgc:'0'}),T(10,104,108,103,{joinGroup:'합석 1',jgc:'0'}),T(126,10,108,86,{join:'bk_x',jc:'1'}),T(242,10,108,86,{join:'bk_x',jc:'1'})])
+      const far=run([T(10,10,108,86,{joinGroup:'합석 1',jgc:'0'}),T(126,104,108,103,{joinGroup:'합석 1',jgc:'0'})])
+      return {manual,booked,both,far}
+    })()`, ctx)
+    check('세로로 인접한 1번(위)·4번(아래) 사이에 수동 그룹 점선 브리지(색 #7c3aed, dasharray 9 7, x=64, 96→104) + 양끝 점 2개', bridge.manual.lines.length === 2 && bridge.manual.lines[0].dash === '9 7' && bridge.manual.lines[1].stroke === '#7c3aed' && bridge.manual.lines[1].dash === '9 7' && bridge.manual.lines[1].x1 === 64 && bridge.manual.lines[1].x2 === 64 && bridge.manual.lines[1].y1 === 96 && bridge.manual.lines[1].y2 === 104 && bridge.manual.circles === 2, JSON.stringify(bridge.manual))
+    check('합석 예약 브리지는 기존대로 굵은 실선(dasharray 없음, 청록 #0d9488) 가로 연결', bridge.booked.lines.length === 2 && bridge.booked.lines[1].stroke === '#0d9488' && bridge.booked.lines[1].dash === '' && bridge.booked.lines[1].y1 === 53 && bridge.booked.lines[1].y2 === 53 && bridge.booked.lines[1].x1 === 118 && bridge.booked.lines[1].x2 === 126, JSON.stringify(bridge.booked))
+    check('수동 그룹과 합석 예약이 함께 있어도 둘 다 그리기(점선 2줄 + 실선 2줄)', bridge.both.lines.length === 4 && bridge.both.lines[1].dash === '9 7' && bridge.both.lines[3].dash === '' && bridge.both.lines[3].stroke === '#0d9488', JSON.stringify(bridge.both))
+    check('서로 인접하지 않은(대각선) 테이블 사이에는 연결선을 그리지 않음', bridge.far.lines === 0, JSON.stringify(bridge.far))
+  }
 } finally {
   await stopServer(child)
   await fs.rm(tmpDir, { recursive: true, force: true })
