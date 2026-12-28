@@ -615,7 +615,7 @@ function openJoin(){
     if(!t)return '<div class="slot"></div>'
     return '<button type="button" class="tile" aria-pressed="false" data-join="'+t.id+'" onclick="toggleJoin('+t.id+')"><span>'+esc(t.name)+'</span><b>'+t.seats+'인석</b><small>'+esc(t.group||'단독')+'</small></button>'
   }).join('')
-  show('합석 설정','<p>함께 쓸 테이블을 두 개 이상 선택하세요. 다시 누르면 선택이 해제돼요.</p><div class="floor joinGrid">'+cells+'</div><div class="joinFoot"><div id="joinInfo" aria-live="polite"></div><div class="wrap">'+btn('취소','modal.close()')+'<button class="primary" id="joinSave" onclick="applyJoin()">합석 저장</button></div></div>')
+  show('합석 설정','<p>함께 쓸 테이블을 두 개 이상 선택하세요. 다시 누르면 선택이 해제돼요.</p><div class="floor joinGrid">'+cells+'</div><div class="joinFoot"><div id="joinInfo" aria-live="polite"></div><div class="wrap">'+btn('취소','modal.close()')+'<button type="button" class="warn" id="joinClear" onclick="clearJoin()">합석 해제</button><button class="primary" id="joinSave" onclick="applyJoin()">합석 저장</button></div></div>')
   updateJoin()
 }
 function toggleJoin(id){
@@ -642,13 +642,35 @@ function joinPlan(){
   if(blocked)return {ids,error:'이용 중이거나 예약된 합석 테이블이 있어요. 기존 배정을 먼저 확인해 주세요.'}
   return {ids,group,changes,affected}
 }
+function joinClearPlan(){
+  const selected=db.tables.filter(t=>joinSelection.has(t.id))
+  const clear=selected.filter(t=>t.group)
+  if(!clear.length)return {selected,clear:[],error:'선택한 테이블 중 합석 그룹이 없습니다.'}
+  const blocked=active().some(b=>b.ids.length>1&&(busy(b)||b.date>=day())&&b.ids.some(id=>joinSelection.has(id)))
+  if(blocked)return {selected,clear,blocked:true,error:'이용 중이거나 예약된 합석 테이블이 있어요. 기존 배정을 먼저 확인해 주세요.'}
+  const groups=[...new Set(clear.map(t=>t.group))]
+  const remaining=db.tables.filter(t=>!joinSelection.has(t.id)&&t.group&&groups.includes(t.group))
+  return {selected,clear,remaining,groups}
+}
 function updateJoin(){
   for(const el of modal.querySelectorAll('[data-join]'))el.setAttribute('aria-pressed',String(joinSelection.has(Number(el.dataset.join))))
-  const p=joinPlan()
+  const p=joinPlan(), c=joinClearPlan()
   let msg=p.error||'저장할 그룹 · '+p.group
   if(p.affected?.length)msg+=' · 기존 그룹에서 선택한 테이블만 빠집니다. 남는 테이블은 '+p.affected.map(t=>t.name).join(', ')+'입니다.'
+  if(c.blocked)msg=c.error
+  else if(c.clear.length&&p.error)msg+=' · 합석 해제로 그룹을 풀 수 있어요.'
+  else if(p.ids.length&&!c.clear.length)msg+=' · 선택한 테이블 중 합석 그룹이 없습니다.'
   $('#joinInfo').innerHTML='<b>'+p.ids.length+'개 선택 · 총 '+capacity(p.ids)+'석</b><br><small>'+esc(msg)+'</small>'
   $('#joinSave').disabled=!!p.error
+  $('#joinClear').disabled=!!c.error
+}
+function clearJoin(){
+  const c=joinClearPlan()
+  if(c.error)return updateJoin()
+  const cleared=c.clear.map(t=>t.name+' ('+t.group+')').join(', ')
+  c.clear.forEach(t=>{t.group=''})
+  done()
+  show('합석 해제 완료','<p class="ok">'+esc(cleared)+' · 합석 그룹을 해제했어요.</p>'+(c.remaining.length?'<p><small>같은 그룹에 남은 테이블 · '+esc(c.remaining.map(t=>t.name+' ('+t.group+')').join(', '))+' · 남은 테이블은 그룹이 유지됩니다.</small></p>':'')+btn('확인','modal.close()','primary'))
 }
 function applyJoin(){
   const p=joinPlan()

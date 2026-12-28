@@ -9,6 +9,11 @@ section>.box,section>.alert,.sub,.hero{margin-top:20px}aside{overflow:auto}.floo
 .joinFoot{position:sticky;bottom:-1px;background:white;padding:10px 0 1px}
 #joinSave:disabled{background:#e7ebf4;color:#62728a;cursor:default}
 @media(max-width:480px){.line:has(.joinActions){flex-wrap:wrap}.joinActions button{padding:6px}.joinGrid{padding:6px;gap:7px}}
+.joinFoot .wrap{align-items:center;margin-bottom:0}
+.joinFoot .wrap button{white-space:nowrap}
+#joinClear{background:#fff5f4;border:1px solid #f3b4ae;color:#bd3d34}
+#joinClear:hover{background:#ffe8e5;color:#a52c23}
+#joinClear:disabled{background:#e7ebf4;border-color:#e7ebf4;color:#62728a;cursor:default}
 .floorDate{display:flex;gap:6px;align-items:center;margin:14px 0;flex-wrap:wrap}
 .floorDate input{margin:0;width:170px;padding:8px;font-size:16px}
 .floorDate button{font-size:14px;padding:9px 12px;white-space:nowrap}

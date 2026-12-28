@@ -299,6 +299,46 @@ try {
     const afterLegacy = await (await fetch(base + '/api/state')).json()
     check('shape가 없는 기존 JSON 상태도 그대로 허용(하위 호환)', putLegacy.status === 200 && afterLegacy.state.tables[0].shape === undefined && afterLegacy.state.tables[0].seats === 2, String(putLegacy.status))
   }
+
+  console.log('\n[UI-9] 합석 설정 팝업: 합석 해제 버튼(활성·해제·차단)')
+  {
+    await vm.runInContext('pollState()', ctx)
+    await sleep(100)
+    const todayStr = vm.runInContext('day()', ctx)
+    vm.runInContext(`db.tables=[{id:1,seats:2,name:'1번',pos:0,group:'합석 1'},{id:2,seats:4,name:'2번',pos:1,group:'창가'},{id:3,seats:4,name:'3번',pos:2,group:''},{id:4,seats:4,name:'4번',pos:3,group:'합석 1'},{id:5,seats:6,name:'5번',pos:4,group:''}]; db.book=[]`, ctx)
+    vm.runInContext('openJoin()', ctx)
+    const joinHtml = getEl('dialog').innerHTML
+    const iCancel = joinHtml.indexOf('취소</button>'), iClear = joinHtml.indexOf('id="joinClear"'), iSave = joinHtml.indexOf('id="joinSave"')
+    check('팝업 하단 버튼 순서: 취소 → 합석 해제 → 합석 저장', iCancel >= 0 && iClear > iCancel && iSave > iClear && joinHtml.includes('class="warn" id="joinClear" onclick="clearJoin()"') && joinHtml.includes('>합석 해제</button>'), joinHtml.slice(joinHtml.indexOf('joinFoot')))
+    check('아무것도 선택 안 했을 때 합석 해제 비활성', getEl('#joinClear').disabled === true && getEl('#joinSave').disabled === true)
+    vm.runInContext('toggleJoin(3); toggleJoin(5)', ctx)
+    check('그룹 없는 테이블 2개 선택 시 합석 해제 비활성·안내 문구', getEl('#joinClear').disabled === true && getEl('#joinSave').disabled === false && getEl('#joinInfo').innerHTML.includes('합석 그룹이 없습니다'), getEl('#joinInfo').innerHTML)
+    vm.runInContext('toggleJoin(3); toggleJoin(5); toggleJoin(1); toggleJoin(4)', ctx)
+    check('같은 그룹 1번·4번 선택: 합석 저장은 비활성, 합석 해제는 활성 + 해제 안내', getEl('#joinSave').disabled === true && getEl('#joinClear').disabled === false && getEl('#joinInfo').innerHTML.includes('이미 같은 합석 그룹입니다') && getEl('#joinInfo').innerHTML.includes('합석 해제로 그룹을 풀 수 있어요'), getEl('#joinInfo').innerHTML)
+    vm.runInContext('clearJoin()', ctx)
+    check('clearJoin() 후 1번·4번 group 이 빈 문자열, 다른 그룹(2번 창가)은 유지', vm.runInContext(`db.tables.find(t=>t.id===1).group==='' && db.tables.find(t=>t.id===4).group==='' && db.tables.find(t=>t.id===2).group==='창가'`, ctx))
+    check('합석 해제 완료 모달에 해제한 테이블 안내', getEl('dialog').innerHTML.includes('합석 해제 완료') && getEl('dialog').innerHTML.includes('1번 (합석 1)') && getEl('dialog').innerHTML.includes('4번 (합석 1)'), getEl('dialog').innerHTML)
+    await sleep(700)
+    const savedAfterClear = await (await fetch(base + '/api/state')).json()
+    check('합석 해제가 서버에 저장됨', savedAfterClear.state.tables.find(t => t.id === 1)?.group === '' && savedAfterClear.state.tables.find(t => t.id === 4)?.group === '' && savedAfterClear.state.tables.find(t => t.id === 2)?.group === '창가', JSON.stringify(savedAfterClear.state.tables))
+
+    vm.runInContext(`db.tables.find(t=>t.id===1).group='합석 1'; db.tables.find(t=>t.id===4).group='합석 1'; db.tables.find(t=>t.id===5).group='합석 1'; db.book=[]; openJoin(); toggleJoin(1); toggleJoin(2)`, ctx)
+    vm.runInContext('clearJoin()', ctx)
+    check('그룹 일부만 해제: 선택한 1번만 풀리고 같은 그룹의 남은 4번·5번은 유지', vm.runInContext(`db.tables.find(t=>t.id===1).group==='' && db.tables.find(t=>t.id===4).group==='합석 1' && db.tables.find(t=>t.id===5).group==='합석 1'`, ctx))
+    check('완료 모달에 같은 그룹에 남은 테이블 안내', getEl('dialog').innerHTML.includes('남은 테이블 · 4번 (합석 1), 5번 (합석 1)'), getEl('dialog').innerHTML)
+
+    vm.runInContext(`db.tables.find(t=>t.id===1).group='합석 1'; db.tables.find(t=>t.id===5).group=''; db.book=[{id:'bk_blk1',name:'예약손님',date:'${tomorrow}',time:'18:00',duration:90,num:6,ids:[1,4],status:'확정',src:'전화'}]; openJoin(); toggleJoin(1); toggleJoin(4)`, ctx)
+    check('활성 합석 예약(내일 1번+4번) 포함 시 합석 해제 비활성 + 안내', getEl('#joinClear').disabled === true && getEl('#joinInfo').innerHTML.includes('이용 중이거나 예약된 합석 테이블이 있어요'), getEl('#joinInfo').innerHTML)
+    vm.runInContext('clearJoin()', ctx)
+    check('차단 상태에서 clearJoin() 호출해도 그룹이 유지됨', vm.runInContext(`db.tables.find(t=>t.id===1).group==='합석 1' && db.tables.find(t=>t.id===4).group==='합석 1'`, ctx))
+
+    vm.runInContext(`db.book=[{id:'bk_blk2',name:'착석손님',date:'${todayStr}',time:'19:00',duration:600,num:6,ids:[1,4],status:'이용 중',src:'전화'}]; openJoin(); toggleJoin(1); toggleJoin(4)`, ctx)
+    check('오늘 이용 중 합석 예약 포함 시에도 합석 해제 차단', getEl('#joinClear').disabled === true && getEl('#joinInfo').innerHTML.includes('이용 중이거나 예약된 합석 테이블이 있어요'), getEl('#joinInfo').innerHTML)
+
+    vm.runInContext(`db.book=[{id:'bk_single',name:'단독손님',date:'${tomorrow}',time:'18:00',duration:90,num:2,ids:[1],status:'확정',src:'전화'}]; openJoin(); toggleJoin(1)`, ctx)
+    check('단독 예약(ids 1개)은 합석 해제를 막지 않음', getEl('#joinClear').disabled === false)
+    vm.runInContext('modal.close()', ctx)
+  }
 } finally {
   await stopServer(child)
   await fs.rm(tmpDir, { recursive: true, force: true })
