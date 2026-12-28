@@ -288,21 +288,115 @@ function floorCount(){
  const list=books(floorDate()).filter(b=>live(b)||b.status==='퇴점')
  return '이용·예약 '+list.length+'건 · '+list.reduce((total,b)=>total+Number(b.num),0)+'명'
 }
-function tile(t){
-if(!arranging&&page===5){
- const list=floorEntries(t.id),today=selected===day(),cur=today&&occupying(t.id)
- const risk=list.some(b=>issue(b)), soon=today&&list.some(upcoming), overdue=list.some(late)
- const status=cur?(finish(cur)<=Date.now()?'퇴점 확인':cur.num+'명 이용 중'):overdue?'도착 확인 필요':soon?'예약 임박':today?'빈 테이블':list.length?'':'예약 없음'
- const slots=list.filter(b=>live(b)||!today).map(b=>'<small>'+b.time+' · '+Number(b.num)+'명'+(b.ids.length>1?' 합석':'')+(b.status==='확정'?'':' '+esc(b.status))+'</small>').join('')
- return btn('<span>'+esc(t.name)+' · '+t.seats+'인</span>'+(status?'<b>'+status+'</b>':'')+(risk?'<b>좌석 확인</b>':'')+(cur?'<small>'+clock(end(cur)%1440)+' 퇴점 예정</small>':'')+slots,'tableClick('+t.id+')','tile dated '+(risk?'danger':cur?'used':overdue||soon?'soon':list.length?'reserved':''))
+const JOIN_PALETTE=['#7c3aed','#0d9488','#db2777','#c2410c']
+function tileShape(t){return ['round','room','bar'].includes(t.shape)?t.shape:'rect'}
+function tileSpan(t){const shape=tileShape(t),seats=Number(t.seats)||0
+ if(shape==='room')return seats>=7?3:2
+ if(shape==='bar')return 2
+ if(shape==='round')return seats>=5?2:1
+ return seats>=9?3:seats>=5?2:1}
+function joinBookings(d){
+ const seen=new Set(),out=[]
+ for(const b of books(d)){
+  if(!live(b)||!Array.isArray(b.ids)||b.ids.length<2)continue
+  const k=String(b.id??('i'+b.i))
+  if(seen.has(k))continue
+  seen.add(k);out.push({...b,_key:k})
+ }
+ return out.sort((a,b)=>stamp(a)-stamp(b)||a._key.localeCompare(b._key))
 }
+function joinInfoFor(t,d){
+ const all=joinBookings(d),mine=all.filter(b=>b.ids.some(id=>String(id)===String(t.id)))
+ if(!mine.length)return null
+ let pick=mine[0]
+ if(d===day()){
+  const busyNow=mine.find(b=>busy(b))
+  if(busyNow)pick=busyNow
+  else{const later=mine.filter(b=>finish(b)>Date.now());if(later.length)pick=later[0]}
+ }
+ return {id:pick._key,num:Number(pick.num)||0,name:pick.name||'손님',status:pick.status,color:all.indexOf(pick)%JOIN_PALETTE.length,more:mine.length-1,tables:pick.ids.slice()}
+}
+function floorLayout(){
+ const maxPos=Math.max(-1,...db.tables.map(t=>{const p=Number(t.pos);return Number.isFinite(p)?p:-1}))
+ const count=Math.max(6,maxPos+1)+(arranging?3:0)
+ const byPos=new Map();db.tables.forEach(t=>{const p=Number(t.pos);const i=Number.isFinite(p)?p:0;if(!byPos.has(i))byPos.set(i,t)})
+ const items=[]
+ for(let i=0;i<count;i++){const t=byPos.get(i);items.push(t?{t,span:tileSpan(t)}:{pos:i,span:1})}
+ const out=[];let col=0
+ for(const it of items){
+  if(col+it.span>3){while(col<3){out.push({gap:true});col++}col=0}
+  out.push(it);col+=it.span
+ }
+ while(col>0&&col<3){out.push({gap:true});col++}
+ return out
+}
+function tile(t){
+ const d=floorDate(),shape=tileShape(t),span=tileSpan(t),seats=Number(t.seats)||0,join=joinInfoFor(t,d)
+ const cls=['tile','shape-'+shape,span>1?'s'+span:'',seats<=2&&shape!=='room'&&shape!=='bar'?'compact':'',join?'joined jc'+join.color:''].filter(Boolean)
+ const attrs=' data-tid="'+esc(t.id)+'"'+(join?' data-join="'+esc(join.id)+'" data-jc="'+join.color+'"':'')
+ const head='<span class="thead"><span class="tname">'+esc(t.name)+'</span><span class="tcap'+(seats>=5?' hot':'')+'">'+seats+'인</span>'+(shape==='room'?'<em class="tbadge room">룸</em>':shape==='bar'?'<em class="tbadge bar">바</em>':'')+'</span>'
+ const dots=shape==='round'?'':'<span class="dots" aria-hidden="true">'+Array.from({length:Math.max(1,Math.min(seats,12))},()=>'<span class="dot"></span>').join('')+(seats>12?'<span class="dotmore">+'+(seats-12)+'</span>':'')+'</span>'
+ const jtag=join?'<em class="jtag" title="합석 · '+esc(join.tables.map(id=>nameOf(id)).join(' + '))+' · '+esc(join.name)+'">합석 · '+join.num+'명 '+esc(join.name)+(join.status==='대기'?' (대기)':'')+(join.more?' +'+join.more:'')+'</em>':''
+ if(!arranging&&page===5){
+  const list=floorEntries(t.id),today=selected===day(),cur=today&&occupying(t.id)
+  const risk=list.some(b=>issue(b)), soon=today&&list.some(upcoming), overdue=list.some(late)
+  const status=cur?(finish(cur)<=Date.now()?'퇴점 확인':cur.num+'명 이용 중'):overdue?'도착 확인 필요':soon?'예약 임박':today?'빈 테이블':list.length?'':'예약 없음'
+  const slots=list.filter(b=>live(b)||!today).filter(b=>!(cur&&join&&String(b.id??('i'+b.i))===join.id)).map(b=>'<small>'+b.time+' · '+Number(b.num)+'명'+(b.ids.length>1?' 합석':'')+(b.status==='확정'?'':' '+esc(b.status))+'</small>').join('')
+  cls.push('dated');const tone=risk?'danger':cur?'used':overdue||soon?'soon':list.length?'reserved':'';if(tone)cls.push(tone)
+  return '<button type="button" class="'+cls.join(' ')+'"'+attrs+' onclick="tableClick('+t.id+')">'+head+dots+(status?'<b>'+status+'</b>':'')+(risk?'<b>좌석 확인</b>':'')+(cur?'<small>'+clock(end(cur)%1440)+' 퇴점 예정</small>':'')+slots+jtag+'</button>'
+ }
 
-let cur=occupying(t.id),overdue=active().find(b=>late(b)&&b.date===day()&&b.ids.includes(t.id)),next=active().filter(b=>!busy(b)&&stamp(b)>Date.now()&&b.ids.includes(t.id)&&b.date===day()).sort((a,b)=>stamp(a)-stamp(b))[0],risk=next&&issue(next)
-let label=arranging?(moving===t.id?'이동할 곳 선택':'편집'):cur?(finish(cur)<=Date.now()?'퇴점 확인':cur.num+'명 이용 중'):overdue?'도착 확인 필요':next&&upcoming(next)?'예약 임박':'빈 테이블'
-return '<button class="tile '+(risk?'danger':cur?'used':label==='예약 임박'?'soon':'')+'" onclick="tableClick('+t.id+')"><span>'+esc(t.name)+' · '+t.seats+'인</span><b>'+label+'</b><small>'+esc(arranging?t.group||'단독':overdue?overdue.time+' · '+overdue.num+'명':risk|| (next?next.time+(next.status==='대기'?' 승인 대기':' 예약'):cur?clock(end(cur))+' 퇴점 예정':'예약 없음'))+'</small></button>'}
+ let cur=occupying(t.id),overdue=active().find(b=>late(b)&&b.date===day()&&b.ids.includes(t.id)),next=active().filter(b=>!busy(b)&&stamp(b)>Date.now()&&b.ids.includes(t.id)&&b.date===day()).sort((a,b)=>stamp(a)-stamp(b))[0],risk=next&&issue(next)
+ let label=arranging?(moving===t.id?'이동할 곳 선택':'편집'):cur?(finish(cur)<=Date.now()?'퇴점 확인':cur.num+'명 이용 중'):overdue?'도착 확인 필요':next&&upcoming(next)?'예약 임박':'빈 테이블'
+ const tone=risk?'danger':cur?'used':label==='예약 임박'?'soon':'';if(tone)cls.push(tone)
+ return '<button type="button" class="'+cls.join(' ')+'"'+attrs+' onclick="tableClick('+t.id+')">'+head+dots+'<b>'+label+'</b><small>'+esc(arranging?t.group||'단독':overdue?overdue.time+' · '+overdue.num+'명':risk|| (next?next.time+(next.status==='대기'?' 승인 대기':' 예약'):cur?clock(end(cur))+' 퇴점 예정':'예약 없음'))+'</small>'+jtag+'</button>'}
 function floor(){
-let count=Math.max(6,Math.ceil((1+Math.max(-1,...db.tables.map(t=>t.pos)))/3)*3)+(arranging?3:0)
-return box(line('<h2>매장 배치도</h2>','<div class="joinActions">'+btn('합석 설정','openJoin()','outline')+btn(arranging?'편집 완료':'배치 편집','arranging=!arranging;moving=null;render(5)','link')+'</div>')+(arranging?'':dateBar())+'<small>'+db.tables.length+'개 테이블 · 총 '+capacity(db.tables.map(t=>t.id))+'석 · '+floorCount()+'</small><p class="sub">기본 이용 '+db.duration+'분 · 예약 '+db.duration+'분 전부터 임박 표시 · 이용 중인 자리는 퇴점 처리 후 비워집니다.</p>'+(arranging?'<p>'+(moving?'옮길 칸을 눌러 주세요. 기존 테이블과 위치를 바꿀 수도 있어요.':'빈칸에서 추가하고 테이블을 눌러 변경하세요.')+'</p>':'')+'<div class="floor">'+Array.from({length:count},(_,i)=>{let t=db.tables.find(t=>t.pos===i);return t?tile(t):arranging?btn(moving?'이동':'+ 추가','spot('+i+')','slot'):'<div class="slot"></div>'}).join('')+'</div><small>입구 방향 ↓ · 같은 합석 그룹은 함께 배정할 수 있습니다.</small>')}
+return box(line('<h2>매장 배치도</h2>','<div class="joinActions">'+btn('합석 설정','openJoin()','outline')+btn(arranging?'편집 완료':'배치 편집','arranging=!arranging;moving=null;render(5)','link')+'</div>')+(arranging?'':dateBar())+'<small>'+db.tables.length+'개 테이블 · 총 '+capacity(db.tables.map(t=>t.id))+'석 · '+floorCount()+'</small><p class="sub">기본 이용 '+db.duration+'분 · 예약 '+db.duration+'분 전부터 임박 표시 · 이용 중인 자리는 퇴점 처리 후 비워집니다.</p>'+(arranging?'<p>'+(moving?'옮길 칸을 눌러 주세요. 기존 테이블과 위치를 바꿀 수도 있어요.':'빈칸에서 추가하고 테이블을 눌러 변경하세요.')+'</p>':'')+'<div class="floor">'+floorLayout().map(it=>it.gap?'<div class="slot gap" aria-hidden="true"></div>':it.t?tile(it.t):arranging?btn(moving?'이동':'+ 추가','spot('+it.pos+')','slot'):'<div class="slot"></div>').join('')+'</div><small>입구 방향 ↓ · 같은 합석 그룹은 함께 배정할 수 있습니다.</small>')}
+let bridgeFrame=null
+function queueJoinBridges(){
+ if(typeof requestAnimationFrame!=='function')return
+ if(bridgeFrame!==null&&typeof cancelAnimationFrame==='function')cancelAnimationFrame(bridgeFrame)
+ bridgeFrame=requestAnimationFrame(()=>{bridgeFrame=null;drawJoinBridges()})
+}
+function drawJoinBridges(){
+ try{
+  if(page!==0&&page!==5)return
+  const floorEl=document.querySelector('main .floor')
+  if(!floorEl||typeof floorEl.getBoundingClientRect!=='function'||typeof floorEl.querySelectorAll!=='function'||typeof document.createElementNS!=='function')return
+  const old=floorEl.querySelector('svg.jbridges');if(old&&old.remove)old.remove()
+  const tiles=[...floorEl.querySelectorAll('.tile[data-join]')]
+  if(tiles.length<2)return
+  const fr=floorEl.getBoundingClientRect();if(!fr.width||!fr.height)return
+  const groups=new Map()
+  tiles.forEach(el=>{const k=el.dataset.join;if(!k)return;if(!groups.has(k))groups.set(k,[]);groups.get(k).push(el)})
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg')
+  svg.setAttribute('class','jbridges');svg.setAttribute('aria-hidden','true');svg.setAttribute('viewBox','0 0 '+fr.width+' '+fr.height)
+  let drew=false
+  for(const [,els] of groups){
+   if(els.length<2)continue
+   const col=JOIN_PALETTE[Number(els[0].dataset.jc)||0]||JOIN_PALETTE[0]
+   for(let i=0;i<els.length-1;i++){
+    const a=els[i].getBoundingClientRect(),b=els[i+1].getBoundingClientRect()
+    const ax1=a.left-fr.left,ay1=a.top-fr.top,ax2=a.right-fr.left,ay2=a.bottom-fr.top
+    const bx1=b.left-fr.left,by1=b.top-fr.top,bx2=b.right-fr.left,by2=b.bottom-fr.top
+    const yOverlap=Math.min(ay2,by2)-Math.max(ay1,by1), xOverlap=Math.min(ax2,bx2)-Math.max(ax1,bx1)
+    const hgap=bx1>=ax2?bx1-ax2:ax1>=bx2?ax1-bx2:Infinity
+    const vgap=by1>=ay2?by1-ay2:ay1>=by2?ay1-by2:Infinity
+    let x1,y1,x2,y2
+    if(yOverlap>16&&hgap<=32){const y=(Math.max(ay1,by1)+Math.min(ay2,by2))/2;if(bx1>=ax2){x1=ax2;x2=bx1}else{x1=ax1;x2=bx2}y1=y2=y}
+    else if(xOverlap>16&&vgap<=32){const x=(Math.max(ax1,bx1)+Math.min(ax2,bx2))/2;if(by1>=ay2){y1=ay2;y2=by1}else{y1=ay1;y2=by2}x1=x2=x}
+    else continue
+    const el=(tag,attrs)=>{const n=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const k in attrs)n.setAttribute(k,attrs[k]);svg.appendChild(n)}
+    el('line',{x1,y1,x2,y2,stroke:'#ffffff','stroke-width':10,'stroke-linecap':'round'})
+    el('line',{x1,y1,x2,y2,stroke:col,'stroke-width':5.5,'stroke-linecap':'round'})
+    el('circle',{cx:x1,cy:y1,r:5.5,fill:col,stroke:'#ffffff','stroke-width':2})
+    el('circle',{cx:x2,cy:y2,r:5.5,fill:col,stroke:'#ffffff','stroke-width':2})
+    drew=true
+   }
+  }
+  if(drew)floorEl.appendChild(svg)
+ }catch{}
+}
 function spot(pos){if(moving){let a=db.tables.find(t=>t.id===moving),b=db.tables.find(t=>t.pos===pos);if(b)b.pos=a.pos;a.pos=pos;moving=null;save();render(5)}else tableForm({pos,name:(db.tables.length+1)+'번',seats:4,group:''})}
 function tableClick(id){let t=db.tables.find(t=>t.id===id)
 if(arranging)return moving?spot(t.pos):tableForm(t)
@@ -315,8 +409,9 @@ if(page===5){
 }
 let b=occupying(id);show(esc(t.name)+' · '+t.seats+'인석','<div class="wrap">'+(b?btn('퇴점 처리','checkout('+b.i+')','primary')+btn('이용 시간 변경','edit('+b.i+')'):btn('워크인 입장','walk('+id+')','primary')+btn('예약 추가','edit(-1,{ids:['+id+']})'))+'</div>'+active().filter(x=>x.ids.includes(id)&&(busy(x)||x.date>=day())).sort((a,b)=>stamp(a)-stamp(b)).map(x=>'<small>'+dateText(x.date)+'</small>'+row(x)).join(''))}
 function tableForm(t){
-show('테이블 설정','<form id="tableForm">'+field('name','이름',t.name)+field('seats','좌석 수',t.seats,'number','min="1" max="100"')+field('group','합석 그룹 · 동일한 이름끼리 합석 가능',t.group).replace('required','')+'<p id="error"></p><button class="primary">저장</button></form>'+(t.id?'<div class="wrap">'+btn('위치 이동','move('+t.id+')')+btn('삭제','removeTable('+t.id+')','warn')+'</div>':''))
-$('#tableForm').onsubmit=e=>{e.preventDefault();let v=formData(e.target);v.seats=Number(v.seats);v.name=v.name.trim();v.group=v.group.trim()
+const shape=['round','room','bar'].includes(t.shape)?t.shape:'auto'
+show('테이블 설정','<form id="tableForm">'+field('name','이름',t.name)+field('seats','좌석 수',t.seats,'number','min="1" max="100"')+pick('shape','모양',[['auto','기본(인원 자동)'],['round','원형'],['room','룸'],['bar','바']],shape)+'<p class="sub" style="margin:-6px 0 4px">기본은 좌석 수에 맞춰 자동으로 정해져요. 5인 이상은 2칸, 룸은 더 넓게 표시됩니다.</p>'+field('group','합석 그룹 · 동일한 이름끼리 합석 가능',t.group).replace('required','')+'<p id="error"></p><button class="primary">저장</button></form>'+(t.id?'<div class="wrap">'+btn('위치 이동','move('+t.id+')')+btn('삭제','removeTable('+t.id+')','warn')+'</div>':''))
+$('#tableForm').onsubmit=e=>{e.preventDefault();let v=formData(e.target);v.seats=Number(v.seats);v.name=v.name.trim();v.group=v.group.trim();v.shape=v.shape||'auto'
 if(!v.name||db.tables.some(x=>x.id!==t.id&&x.name===v.name))return $('#error').textContent='다른 이름을 입력해 주세요.'
 if(t.id&&active().some(x=>x.ids.includes(t.id)&&(busy(x)||x.date>=day())&&(capacity(x.ids)-t.seats+v.seats<x.num||x.ids.length>1&&v.group!==t.group)))return $('#error').textContent='사용 중이거나 예약된 좌석을 먼저 변경해 주세요.'
 if(!t.id){t.id=Date.now();db.tables.push(t)}Object.assign(t,v);done()}}
@@ -422,6 +517,7 @@ if(n===6)s+=notices()+timeline()
 if(n===7)s+=box('<h2>고객별 방문 이력</h2><small>같은 별명은 한 고객으로 합산합니다. 방문 횟수는 퇴점 기준입니다.</small><input placeholder="별명 검색" oninput="document.getElementById(\'customers\').innerHTML=customers(this.value)"><div id="customers">'+customers()+'</div>')
 if(n===3||n===4)s+=prefs(n)
 $('section').innerHTML=s+'<p class="sub">'+(serverOnline?'서버와 동기화 중 · KAT 전화로 접수된 예약과 통화 기록이 자동으로 반영됩니다. (4초마다 새로고침)':'오프라인 모드 · 서버에 연결되지 않아 예약과 기록은 이 브라우저에 저장됩니다.')+'</p>'
+queueJoinBridges()
 }
 db.orders??=[]
 let orderFilter='진행 중',callFilter='전체',pendingOrder=null
@@ -506,6 +602,7 @@ function setStage(id,stage){
 
 render()
 loadServerState()
+if(typeof window!=='undefined'&&window.addEventListener)window.addEventListener('resize',()=>queueJoinBridges())
 setInterval(pollState,4000)
 setInterval(()=>{if(!modal.open&&!arranging&&!document.activeElement?.closest?.('.floorDate')&&[0,5].includes(page))render()},60000)
 

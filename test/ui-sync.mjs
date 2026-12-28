@@ -255,6 +255,50 @@ try {
   console.log('\n[UI-7] 로컬 모드: 서버가 없으면 localStorage 로 동작')
   const stored = JSON.parse(storage.get('callseat1'))
   check('localStorage 에 최신 예약·통화·주문 보존', stored.book.some(b => b.name === '대기손님') && stored.calls.some(c => c.katCallId === 'ch-ui-1') && stored.orders.some(o => o.id === 9902))
+
+  console.log('\n[UI-8] 매장 배치도 v2: 인원별 크기·모양(shape 하위 호환) + 합석 연결 표시(오늘/미래 날짜)')
+  {
+    const todayStr = vm.runInContext('day()', ctx)
+    // 1번은 shape 없음(구 데이터) → 자동 사각/콤팩트, 5번 룸, 6번 원형, 7번 바
+    vm.runInContext(`db.tables=[{id:1,seats:2,name:'1번',pos:0,group:'창가'},{id:2,seats:4,name:'2번',pos:1,group:'창가'},{id:3,seats:4,name:'3번',pos:2,group:''},{id:4,seats:6,name:'4번',pos:3,group:''},{id:5,seats:8,name:'5번',pos:4,group:'',shape:'room'},{id:6,seats:4,name:'6번',pos:5,group:'',shape:'round'},{id:7,seats:4,name:'7번',pos:6,group:'',shape:'bar'}]`, ctx)
+    vm.runInContext(`db.book=[{id:'bk_j1',name:'김민수',date:'${todayStr}',time:'19:00',duration:600,num:6,ids:[1,2],status:'이용 중',src:'전화',phone:'01011112222'},{id:'bk_j2',name:'이서연',date:'${tomorrow}',time:'18:00',duration:90,num:6,ids:[1,2],status:'확정',src:'전화'},{id:'bk_n1',name:'박지훈',date:'${todayStr}',time:'20:30',duration:60,num:4,ids:[3],status:'확정',src:'수기'}]`, ctx)
+    check('배치 순서·칸 수: 6인은 2칸, 룸(8인)은 3칸 앞에서 줄바꿈, 빈칸은 gap으로 채움', vm.runInContext('floorLayout().map(x=>x.gap?"gap":x.t?x.t.name:"slot").join(",")', ctx) === '1번,2번,3번,4번,gap,5번,6번,7번', vm.runInContext('floorLayout().map(x=>x.gap?"gap":x.t?x.t.name:"slot").join(",")', ctx))
+    vm.runInContext('selected=day(); render(5)', ctx)
+    const html = getEl('section').innerHTML
+    const tileHtml = (s, id) => { const m = s.match(new RegExp('<button[^>]*data-tid="' + id + '"[^>]*>[\\s\\S]*?</button>')); return m ? m[0] : '' }
+    check('shape 없는 2인 테이블 → 자동 사각·콤팩트 1칸', /class="tile shape-rect compact[^"]*" data-tid="1"/.test(html))
+    check('6인 테이블 → 가로 2칸(s2) + 강조 인원 배지(6인)', /class="tile shape-rect s2[^"]*" data-tid="4"/.test(html) && /<span class="tcap hot">6인<\/span>/.test(html))
+    check('룸 테이블 → 3칸(s3) + 룸 배지', /class="tile shape-room s3[^"]*" data-tid="5"/.test(html) && html.includes('tbadge room">룸'))
+    check('원형 테이블 → shape-round(좌석 점 없음, 좌석 배지)', /class="tile shape-round[^"]*" data-tid="6"/.test(html) && tileHtml(html, 6).includes('class="tcap"') && !tileHtml(html, 6).includes('class="dots"'))
+    check('바 테이블 → shape-bar 2칸 + 바 배지 + 좌석 점', /class="tile shape-bar s2[^"]*" data-tid="7"/.test(html) && html.includes('tbadge bar">바') && tileHtml(html, 7).includes('class="dots"'))
+    check('오늘 착석 중 합석(1번+2번, 6명 김민수): 두 테이블 모두 같은 연결 클래스(jc0)·배지·이용 중 표시', /class="tile shape-rect compact joined jc0 dated used" data-tid="1" data-join="bk_j1" data-jc="0"/.test(html) && /class="tile shape-rect joined jc0 dated used" data-tid="2" data-join="bk_j1" data-jc="0"/.test(html) && (html.match(/class="jtag"[^>]*>합석 · 6명 김민수<\/em>/g) || []).length === 2 && html.includes('6명 이용 중'))
+    check('원형·바·룸 테이블은 합석 연결 없음', !/data-tid="[567]" data-join=/.test(html))
+    vm.runInContext(`selected='${tomorrow}'; render(5)`, ctx)
+    const htmlTomorrow = getEl('section').innerHTML
+    check('미래 날짜의 합석 예약도 같은 색·배지로 표시(1번+2번, 이서연)', /data-tid="1" data-join="bk_j2" data-jc="0"/.test(htmlTomorrow) && /data-tid="2" data-join="bk_j2" data-jc="0"/.test(htmlTomorrow) && (htmlTomorrow.match(/class="jtag"[^>]*>합석 · 6명 이서연<\/em>/g) || []).length === 2 && htmlTomorrow.includes('reserved joined') === false && htmlTomorrow.includes('joined jc0 dated reserved'))
+    vm.runInContext(`db.book.push({id:'bk_j3',name:'박서준',date:'${tomorrow}',time:'19:30',duration:90,num:8,ids:[6,7],status:'확정',src:'전화'}); render(5)`, ctx)
+    const htmlTwo = getEl('section').innerHTML
+    check('같은 날 합석 예약이 여러 팀이면 팀별 연결 색 순환(둘째 팀 jc1, 첫 팀은 jc0 유지)', /data-tid="6" data-join="bk_j3" data-jc="1"/.test(htmlTwo) && /data-tid="7" data-join="bk_j3" data-jc="1"/.test(htmlTwo) && (htmlTwo.match(/class="jtag"[^>]*>합석 · 8명 박서준<\/em>/g) || []).length === 2 && /data-tid="1" data-join="bk_j2" data-jc="0"/.test(htmlTwo))
+    vm.runInContext(`db.book=db.book.filter(b=>b.id!=='bk_j3'); render(5)`, ctx)
+    vm.runInContext('tableForm(db.tables[4])', ctx)
+    const formRoom = getEl('dialog').innerHTML
+    check('테이블 설정 폼에 모양 선택(기본·원형·룸·바) + 현재 룸 선택', formRoom.includes('name="shape"') && formRoom.includes('<option value="auto" >기본(인원 자동)</option>') && formRoom.includes('<option value="room" selected>룸</option>') && formRoom.includes('<option value="round" >원형</option>') && formRoom.includes('<option value="bar" >바</option>'), formRoom.slice(0, 600))
+    vm.runInContext('tableForm(db.tables[0])', ctx)
+    check('shape 없는 기존 테이블은 모양 기본(자동)으로 표시', getEl('dialog').innerHTML.includes('<option value="auto" selected>기본(인원 자동)</option>'))
+    vm.runInContext('modal.close()', ctx)
+
+    const before = await (await fetch(base + '/api/state')).json()
+    const shaped = JSON.parse(JSON.stringify(before.state))
+    shaped.tables[0].shape = 'room'
+    const put = await fetch(base + '/api/state', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ state: shaped, baseRevision: before.revision }) })
+    const after = await (await fetch(base + '/api/state')).json()
+    check('서버 PUT 후에도 테이블 shape 필드가 유실되지 않고 보존', put.status === 200 && after.state.tables[0].shape === 'room', `${put.status} ${after.state.tables[0].shape}`)
+    const legacyState = JSON.parse(JSON.stringify(after.state))
+    legacyState.tables = [{ id: 1, seats: 2, name: '1번', pos: 0, group: '' }]
+    const putLegacy = await fetch(base + '/api/state', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ state: legacyState, baseRevision: after.revision }) })
+    const afterLegacy = await (await fetch(base + '/api/state')).json()
+    check('shape가 없는 기존 JSON 상태도 그대로 허용(하위 호환)', putLegacy.status === 200 && afterLegacy.state.tables[0].shape === undefined && afterLegacy.state.tables[0].seats === 2, String(putLegacy.status))
+  }
 } finally {
   await stopServer(child)
   await fs.rm(tmpDir, { recursive: true, force: true })
