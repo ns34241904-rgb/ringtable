@@ -84,3 +84,43 @@ section>.box,section>.alert,.sub,.hero{margin-top:20px}aside{overflow:auto}.floo
 .tile .dot{width:5px;height:5px}
 .tile .jtag{font-size:10px;padding:1px 5px;margin-top:1px}
 }
+/* ==== 로그인 · 계정 ==== */
+#login{display:none}
+body:not(.authed)>#login{display:grid;place-items:center;min-height:100dvh;padding:22px;background:radial-gradient(circle at 18% 10%,#2a62ef 0,#112344 52%,#0b1730 100%)}
+body:not(.authed)>aside,body:not(.authed)>main,body:not(.authed)>dialog{display:none}
+.loginCard{display:block;width:min(410px,100%);background:white;border-radius:22px;padding:32px 28px;box-shadow:0 26px 70px #02081b80;margin:0}
+.loginBrand{display:flex;align-items:center;gap:11px;font-size:23px;font-weight:800;color:#112344}
+.loginBrand i{width:42px;height:42px;border-radius:13px;background:#2868fc;color:white;display:inline-grid;place-items:center}
+.loginBrand svg{width:23px;height:23px}
+.loginCard h1{font-size:23px;letter-spacing:-.05em;margin-top:20px}
+.loginCard .sub{margin-top:4px;font-size:14px;line-height:1.5;word-break:keep-all}
+.loginCard label{margin:14px 0 0;font-size:14px}
+.loginCard input{padding:12px 14px;font-size:16px;margin-top:6px}
+.loginCard .loginBtn{width:100%;margin-top:18px;padding:13px;font-size:17px}
+.loginCard .warn{min-height:22px;margin-top:10px;font-size:14px}
+.loginFoot{margin-top:18px;text-align:center;color:#8190a8;font-size:13px}
+.hright{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;min-width:0}
+.acct{display:flex;align-items:center;flex-wrap:wrap;justify-content:flex-end;gap:6px;min-width:0}
+.acctChip{display:inline-flex;align-items:center;gap:6px;font-size:14px;font-weight:700;color:#1c3b73;background:#edf3ff;border-radius:999px;padding:6px 12px;white-space:nowrap;max-width:230px;overflow:hidden;text-overflow:ellipsis}
+.acctChip svg{width:16px;height:16px}
+.acct .storeSwitch{width:auto;min-width:0;max-width:230px;margin:0;padding:8px 10px;font-size:14px}
+.acct button{padding:7px 11px;font-size:14px;white-space:nowrap}
+.storeList{max-height:32vh;overflow:auto;margin:10px 0 4px}
+.storeRow{padding:11px 0;gap:10px;align-items:center}
+.storeHead{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.storeHead b{font-size:16px;line-height:1.35}
+.storeRow .tag{font-size:12px;padding:2px 8px;border-radius:999px;line-height:1.4}
+.storeMeta{display:block;margin-top:2px;font-size:13px;line-height:1.5;color:#61728c;overflow-wrap:anywhere}
+.storeRow>button,.storeRow>small.storeMeta{flex:none;white-space:nowrap;margin-top:0}
+.storeRow button{padding:7px 11px;font-size:14px;white-space:nowrap}
+.storeForm h3{margin-top:18px}
+.storeForm .wrap{justify-content:flex-end;margin-top:6px}
+@media(max-width:820px){
+header{flex-wrap:wrap}
+.hright{width:100%;justify-content:flex-start}
+.acct{flex-wrap:nowrap;overflow-x:auto;justify-content:flex-start;max-width:100%;padding-bottom:2px}
+.acct button{padding:6px 9px;font-size:13px}
+.acctChip{font-size:13px;padding:5px 10px}
+.acct .storeSwitch{font-size:13px;padding:6px 8px;max-width:160px}
+.loginCard{padding:26px 20px}
+}

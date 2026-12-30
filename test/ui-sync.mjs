@@ -21,7 +21,7 @@ const tomorrow = (() => { const [y, m, d] = today.split('-').map(Number); return
 async function startServer(port, dataDir) {
   const child = spawn(process.execPath, ['server.mjs'], {
     cwd: ROOT,
-    env: { ...process.env, KAT_WEBHOOK_SECRET: '', KAT_TOOL_TOKEN: '', PORT: String(port), HOST: '127.0.0.1', DATA_DIR: dataDir, KAT_RECORDINGS_DOWNLOAD: 'false' },
+    env: { ...process.env, KAT_WEBHOOK_SECRET: '', KAT_TOOL_TOKEN: '', PORT: String(port), HOST: '127.0.0.1', DATA_DIR: dataDir, KAT_RECORDINGS_DOWNLOAD: 'false', AUTH_DISABLED: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   let log = ''

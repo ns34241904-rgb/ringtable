@@ -8,8 +8,9 @@
   "scripts": {
     "start": "node server.mjs",
     "dev": "node server.mjs",
-    "test": "node test/smoke.mjs && node test/ui-sync.mjs && node test/setup-kat.mock.mjs",
-    "setup:kat": "node scripts/setup-kat.mjs"
+    "test": "node test/smoke.mjs && node test/ui-sync.mjs && node test/setup-kat.mock.mjs && node test/auth.mjs",
+    "setup:kat": "node scripts/setup-kat.mjs",
+    "seed:local": "node scripts/seed-local-users.mjs"
   },
   "engines": {
     "node": ">=22"

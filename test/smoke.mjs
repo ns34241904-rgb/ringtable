@@ -20,7 +20,7 @@ function check(name, cond, detail = '') {
 async function startServer({ port, dataDir, env = {} }) {
   const child = spawn(process.execPath, ['server.mjs'], {
     cwd: ROOT,
-    env: { ...process.env, KAT_WEBHOOK_SECRET: '', KAT_TOOL_TOKEN: '', PORT: String(port), HOST: '127.0.0.1', DATA_DIR: dataDir, KAT_RECORDINGS_DOWNLOAD: 'false', ...env },
+    env: { ...process.env, KAT_WEBHOOK_SECRET: '', KAT_TOOL_TOKEN: '', PORT: String(port), HOST: '127.0.0.1', DATA_DIR: dataDir, KAT_RECORDINGS_DOWNLOAD: 'false', AUTH_DISABLED: '1', ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   let log = ''

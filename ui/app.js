@@ -7,13 +7,19 @@ function cleanLegacyDemo(d){if(!d||typeof d!=='object')return d
  if(Array.isArray(d.calls))d.calls=d.calls.filter(c=>!!c.katCallId)
  for(const k of ['hello','voice','mode','from','to','delay','enabled'])delete d[k]
  return d}
-let db=cleanLegacyDemo(JSON.parse(localStorage.getItem('callseat1')||'null'))||{shop:'소담식당',open:'11:00',close:'21:00',capacity:12,menu:'들깨 칼국수 11,000원, 수육 한 접시 25,000원, 만두 8,000원',parking:'건물 지하에 2시간 무료로 주차하실 수 있습니다.',location:'소담역 2번 출구에서 도보 3분, 소담빌딩 1층입니다.',auto:true,book:[],calls:[],orders:[]}
-const hadStoredState=!!localStorage.getItem('callseat1')
-function loadSavedBase(){try{const b=JSON.parse(localStorage.getItem('callseat1_base')||'null');if(b&&b.state&&Number.isFinite(Number(b.revision)))return {revision:Number(b.revision),state:b.state}}catch{}return null}
-const savedBase=loadSavedBase()
-let serverRev=0,serverOnline=false,applyingRemote=false,pushTimer=null,pushing=false,pushAgain=false,baseState=savedBase?savedBase.state:null,savedBaseRev=savedBase?savedBase.revision:null,syncReady=false
-function saveBase(){try{if(baseState&&savedBaseRev!==null)localStorage.setItem('callseat1_base',JSON.stringify({revision:savedBaseRev,state:baseState}));else if(!baseState)localStorage.removeItem('callseat1_base')}catch{}}
-function saveLocal(){try{localStorage.setItem('callseat1',JSON.stringify(db))}catch{alert('이 브라우저에는 저장할 수 없습니다.')}}
+const EMPTY_DB={schema:1,shop:'소담식당',open:'11:00',close:'21:00',capacity:12,menu:'들깨 칼국수 11,000원, 수육 한 접시 25,000원, 만두 8,000원',parking:'건물 지하에 2시간 무료로 주차하실 수 있습니다.',location:'소담역 2번 출구에서 도보 3분, 소담빌딩 1층입니다.',auto:true,tables:[{id:1,seats:2,name:'1번',pos:0,group:'창가'},{id:2,seats:2,name:'2번',pos:1,group:'창가'},{id:3,seats:4,name:'3번',pos:2,group:''},{id:4,seats:4,name:'4번',pos:3,group:''}],book:[],calls:[],orders:[],duration:90,rest:'',pause:'',until:'',last:'21:00',holidays:'',period:60,interval:30,party:8,extra:'유아 의자는 직원에게 확인해 주세요.'}
+let authUser=null,authStores=[],authDisabled=false,activeStoreId='default'
+const lsKey=()=>activeStoreId==='default'?'callseat1':'callseat1:'+activeStoreId
+const lsBaseKey=()=>activeStoreId==='default'?'callseat1_base':'callseat1_base:'+activeStoreId
+const stateUrl=()=>activeStoreId&&activeStoreId!=='default'?'/api/state?storeId='+encodeURIComponent(activeStoreId):'/api/state'
+function emptyDb(){return JSON.parse(JSON.stringify(EMPTY_DB))}
+let db=emptyDb(),hadStoredState=false
+function loadSavedBase(){try{const b=JSON.parse(localStorage.getItem(lsBaseKey())||'null');if(b&&b.state&&Number.isFinite(Number(b.revision)))return {revision:Number(b.revision),state:b.state}}catch{}return null}
+let serverRev=0,serverOnline=false,applyingRemote=false,pushTimer=null,pushing=false,pushAgain=false,baseState=null,savedBaseRev=null,syncReady=false
+function resetClientForStore(){if(pushTimer){clearTimeout(pushTimer);pushTimer=null}db=cleanLegacyDemo(JSON.parse(localStorage.getItem(lsKey())||'null'))||emptyDb();if(!db.tables)db={...emptyDb(),...db,tables:cloneState(EMPTY_DB.tables)};hadStoredState=!!localStorage.getItem(lsKey());const b=loadSavedBase();baseState=b?b.state:null;savedBaseRev=b?b.revision:null;serverRev=0;serverOnline=false;applyingRemote=false;syncReady=false}
+function saveBase(){try{if(baseState&&savedBaseRev!==null)localStorage.setItem(lsBaseKey(),JSON.stringify({revision:savedBaseRev,state:baseState}));else if(!baseState)localStorage.removeItem(lsBaseKey())}catch{}}
+function saveLocal(){try{localStorage.setItem(lsKey(),JSON.stringify(db))}catch{alert('이 브라우저에는 저장할 수 없습니다.')}}
+resetClientForStore()
 function localId(prefix){return prefix+Date.now().toString(36)+Math.random().toString(36).slice(2,6)}
 function ensureLocalIds(){db.book??=[];db.calls??=[];db.orders??=[];db.seq??={bk:0,call:0}
  for(const b of db.book){if(!b.id)b.id=localId('bk_');if(!Array.isArray(b.ids))b.ids=[];if(b.duration===undefined)b.duration=Number(db.duration||90)}
@@ -126,7 +132,7 @@ function mergeServerState(s,rev){
  applyingRemote=false
  return true
 }
-async function pushState(){if(pushing){pushAgain=true;return}pushing=true
+async function pushState(){if(!authUser)return;if(pushing){pushAgain=true;return}pushing=true
  let retryLater=false,netError=false
  try{
   if(!syncReady){retryLater=true;return}
@@ -134,8 +140,9 @@ async function pushState(){if(pushing){pushAgain=true;return}pushing=true
   for(let attempt=0;attempt<6;attempt++){
    ensureLocalIds()
    let res
-   try{res=await fetch('/api/state',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({state:db,baseRevision:serverRev})})}
+   try{res=await fetch(stateUrl(),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({state:db,baseRevision:serverRev})})}
    catch{netError=true;break}
+   if(authExpired(res)){netError=true;break}
    if(res.status===409){
     let j=null;try{j=await res.json()}catch{}
     if(j&&j.state){mergeServerState(j.state,j.revision);if(!serverOnline){serverOnline=true;render(page)};retryLater=true;continue}
@@ -154,11 +161,14 @@ async function pushState(){if(pushing){pushAgain=true;return}pushing=true
 }
 function replaceWithServerState(s){if(!s||typeof s!=='object')return;applyingRemote=true;s.orders??=[];s.book??=[];s.calls??=[];if(!s.tables)s.tables=db.tables;db=s;ensureLocalIds();baseState=cloneState(db);savedBaseRev=serverRev;saveBase();saveLocal();applyingRemote=false}
 function serverBusyUI(){return modal.open||arranging||pushTimer||pushing||/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName||'')}
-async function loadServerState(){try{const res=await fetch('/api/state',{cache:'no-store'});if(!res.ok)throw 0;const j=await res.json()
+async function loadServerState(){if(!authUser)return;try{const res=await fetch(stateUrl(),{cache:'no-store'});if(authExpired(res))return;if(!res.ok)throw 0;const j=await res.json()
  const was=serverOnline;serverOnline=true;serverRev=Number(j.revision||0)
  if(!j.state||!j.state.meta?.initializedByClient){
   ensureLocalIds()
-  const put=await fetch('/api/state',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({state:db,baseRevision:0})})
+  // 새 브라우저(로컬 저장 없음)라면 서버의 매장 시드 상태를 그대로 기준 상태로 삼는다(매장 이름·기본 테이블 보존).
+  const firstState=hadStoredState?db:{...j.state,meta:{...(j.state.meta||{}),initializedByClient:true}}
+  const put=await fetch(stateUrl(),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({state:firstState,baseRevision:0})})
+  if(authExpired(put))return
   if(put.ok){const pj=await put.json();serverRev=Number(pj.revision||serverRev);if(pj.state)replaceWithServerState(pj.state);else commitBase(db)}
   else if(put.status===409){
    const pj=await put.json().catch(()=>null)
@@ -178,8 +188,8 @@ async function loadServerState(){try{const res=await fetch('/api/state',{cache:'
  syncReady=true
  if(!was)render(page)
  }catch{serverOnline=false;syncReady=true;render(page)}}
-async function pollState(){if(!serverOnline){loadServerState();return}if(serverBusyUI())return
- try{const res=await fetch('/api/state',{cache:'no-store'});if(!res.ok)throw 0;const j=await res.json();if(Number(j.revision)>serverRev){
+async function pollState(){if(!authUser)return;if(!serverOnline){loadServerState();return}if(serverBusyUI())return
+ try{const res=await fetch(stateUrl(),{cache:'no-store'});if(authExpired(res))return;if(!res.ok)throw 0;const j=await res.json();if(Number(j.revision)>serverRev){
   const hasLocal=baseState&&!sameJSON(db,baseState)
   if(hasLocal){mergeServerState(j.state,j.revision);schedulePush()}else{serverRev=Number(j.revision);replaceWithServerState(j.state)}
   render(page)}}
@@ -518,7 +528,7 @@ Object.assign(db,v);save();render();$('output').textContent='저장했습니다.
 function render(n=page){
 page=n
 $('nav').innerHTML=[0,5,1,6,8,2,7,3,4].map(j=>btn(icon([1,2,3,4,5,1,3,8,2][j])+titles[j],'arranging=false;moving=null;render('+j+')',j===n?'on':'')).join('')
-$('header').innerHTML='<b>'+icon(4)+esc(db.shop)+'</b>'+(serverOnline?tag('KAT 연동 · 실시간 동기화','green'):tag('로컬 모드'))
+$('header').innerHTML='<b>'+icon(4)+esc(db.shop)+'</b><div class="hright">'+(serverOnline?tag('KAT 연동 · 실시간 동기화','green'):tag('로컬 모드'))+acctHtml()+'</div>'
 let today=books(day()).filter(live),total=today.reduce((a,b)=>a+Number(b.num),0)
 let s=line('<div><h1>'+(n?titles[n]:'오늘의 매장')+'</h1><small>'+dateText(floorDate())+(floorDate()===day()?' · '+now():'')+'</small></div>','<div class="wrap">'+(floorDate()===day()?btn('워크인 입장','walk()','primary'):'')+(floorDate()>=day()?btn('예약 추가','edit()'):'')+'</div>')
 if(!n)s+=actionsBar()+notices()+floor()
@@ -615,8 +625,52 @@ function setStage(id,stage){
  db.orders.find(x=>x.id===id).stage=stage;done()
 }
 
-render()
-loadServerState()
+// ==== 로그인·계정 ====
+function showLogin(msg=''){authUser=null;authStores=[];syncReady=false;if(pushTimer){clearTimeout(pushTimer);pushTimer=null}$('body').classList.remove('authed');const err=$('#loginError');if(err)err.textContent=msg||''}
+function authExpired(res){if(!res||res.status!==401)return false;showLogin('로그인이 만료되었습니다. 다시 로그인해 주세요.');return true}
+async function bootAuth(){try{const res=await fetch('/api/auth/me',{cache:'no-store'});if(res.status===401){showLogin();return}if(!res.ok)throw 0;const j=await res.json();enterApp(j.user,j.stores||[])}catch{showLogin('서버에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.')}}
+async function login(e){e.preventDefault();const f=e.target,err=$('#loginError');err.textContent='';const username=(f.elements.username.value||'').trim(),password=f.elements.password.value||'';if(!username||!password){err.textContent='아이디와 비밀번호를 모두 입력해 주세요.';return}const b=f.querySelector('button[type=submit]');if(b)b.disabled=true
+ try{const res=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,password})});let j=null;try{j=await res.json()}catch{}
+  if(!res.ok){err.textContent=(j&&(j.error||j.message))||'로그인하지 못했습니다.';return}
+  f.elements.password.value='';enterApp(j.user,j.stores||[])
+ }catch{err.textContent='서버에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.'}
+ finally{if(b)b.disabled=false}}
+function enterApp(user,stores){authUser=user;authStores=Array.isArray(stores)?stores:[];authDisabled=!!(user&&user.id==='local-admin');activeStoreId=user.role==='admin'?(authStores.some(s=>s.id===activeStoreId)?activeStoreId:(authStores.some(s=>s.id==='default')?'default':(authStores[0]?.id||'default'))):(user.storeId||'default');$('body').classList.add('authed');$('#loginError').textContent='';resetClientForStore();render(page);loadServerState()}
+async function logout(){try{await fetch('/api/auth/logout',{method:'POST'})}catch{}if(modal.open)modal.close();showLogin()}
+function acctHtml(){if(authDisabled||!authUser)return '';const isAdmin=authUser.role==='admin',cur=authStores.find(s=>s.id===activeStoreId),label=isAdmin?'관리자':((cur?cur.name:'매장')+' · '+authUser.username)
+ let h='<span class="acctChip" title="로그인 계정">'+icon(3)+'<span>'+esc(label)+'</span></span>'
+ if(isAdmin&&authStores.length>1)h+='<select class="storeSwitch" aria-label="매장 전환" onchange="switchStore(this.value)">'+authStores.map(s=>'<option value="'+esc(s.id)+'"'+(s.id===activeStoreId?' selected':'')+'>'+esc(s.name)+(s.phone?' · '+esc(s.phone):'')+'</option>').join('')+'</select>'
+ if(isAdmin)h+=btn('매장 관리','openStores()','outline')
+ h+=btn('비밀번호 변경','openPassword()','outline')+btn('로그아웃','logout()','outline')
+ return '<span class="acct">'+h+'</span>'}
+async function refreshAuthStores(){try{const res=await fetch('/api/auth/me',{cache:'no-store'});if(res.ok){const j=await res.json();authStores=j.stores||[]}}catch{}}
+async function switchStore(id){if(!authUser||authUser.role!=='admin'||id===activeStoreId)return;if(modal.open)modal.close();activeStoreId=id;resetClientForStore();render(page);await loadServerState();render(page)}
+function openPassword(){if(!authUser)return;show('비밀번호 변경','<form onsubmit="changePassword(event)"><p class="sub">'+esc(authUser.username)+' 계정의 비밀번호를 변경합니다. 새 비밀번호는 8자 이상이어야 합니다.</p><label>현재 비밀번호<input required type="password" name="currentPassword" autocomplete="current-password" maxlength="200"></label><label>새 비밀번호<input required type="password" name="newPassword" autocomplete="new-password" minlength="8" maxlength="200"></label><label>새 비밀번호 확인<input required type="password" name="confirmPassword" autocomplete="new-password" minlength="8" maxlength="200"></label><p class="warn" id="pwMsg" role="alert"></p><div class="wrap"><button type="button" onclick="modal.close()">취소</button><button class="primary" type="submit">변경</button></div></form>')}
+async function changePassword(e){e.preventDefault();const f=e.target,m=$('#pwMsg');m.textContent='';const cur=f.elements.currentPassword.value,nw=f.elements.newPassword.value,cf=f.elements.confirmPassword.value
+ if(nw.length<8){m.textContent='새 비밀번호는 8자 이상이어야 합니다.';return}
+ if(nw!==cf){m.textContent='새 비밀번호 확인이 일치하지 않습니다.';return}
+ try{const res=await fetch('/api/auth/password',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({currentPassword:cur,newPassword:nw})});if(authExpired(res))return;const j=await res.json().catch(()=>null)
+  if(!res.ok){m.textContent=(j&&(j.error||j.message))||'비밀번호를 변경하지 못했습니다.';return}
+  show('비밀번호 변경 완료','<p class="ok">비밀번호를 변경했습니다. 다른 기기의 로그인은 해제되었습니다.</p>'+btn('확인','modal.close()','primary'))
+ }catch{m.textContent='서버에 연결할 수 없습니다.'}}
+function openStores(){if(!authUser||authUser.role!=='admin')return;show('매장 관리','<p class="sub">매장 목록을 불러오는 중…</p>');loadStoresModal()}
+async function loadStoresModal(msg=''){try{const res=await fetch('/api/admin/stores',{cache:'no-store'});if(authExpired(res))return;if(!res.ok)throw 0;const j=await res.json();renderStoresModal(j.stores||[],msg)}catch{show('매장 관리','<p class="warn">매장 목록을 불러오지 못했습니다.</p><div class="wrap">'+btn('다시 시도','openStores()','primary')+btn('닫기','modal.close()')+'</div>')}}
+function renderStoresModal(stores,msg=''){const headOf=s=>'<div class="storeHead"><b>'+esc(s.name)+'</b>'+(s.id===activeStoreId?tag('현재 매장','green'):'')+'</div>';const rows=stores.map(s=>{const acc=(s.users||[]).map(u=>'<div class="line storeRow"><div class="grow">'+headOf(s)+'<small class="storeMeta">'+esc(s.id)+(s.phone?' · '+esc(s.phone):' · 전화번호 미등록')+'</small><small class="storeMeta">계정 '+esc(u.username)+'</small></div><button type="button" class="outline" onclick="openResetPassword(\''+esc(u.id)+'\',\''+esc(u.username)+'\')">비밀번호 초기화</button></div>').join('')||'<div class="line storeRow"><div class="grow">'+headOf(s)+'<small class="storeMeta">'+esc(s.id)+(s.phone?' · '+esc(s.phone):'')+'</small></div><small class="storeMeta">연결된 계정 없음</small></div>';return acc}).join('')
+ show('매장 관리','<p class="sub">매장과 매장 계정을 관리합니다. 매장 계정은 자기 매장 화면만 보고 관리할 수 있습니다.</p>'+(msg?'<p class="ok">'+esc(msg)+'</p>':'')+'<div class="storeList">'+(rows||empty('등록된 매장이 없습니다.'))+'</div><h3>새 매장 추가</h3><form class="storeForm" onsubmit="createStore(event)"><div class="fields"><label>매장 이름<input required maxlength="60" name="storeName" placeholder="예: 소담식당 2호점"></label><label>매장 아이디<input required maxlength="30" name="username" pattern="[a-z0-9][a-z0-9._-]{2,29}" placeholder="영문 소문자·숫자 3~30자" autocapitalize="none" spellcheck="false"></label><label>초기 비밀번호<input required minlength="8" maxlength="200" name="password" placeholder="8자 이상"></label><label>전화번호 (선택)<input maxlength="20" name="phone" placeholder="예: 070-0000-0000"></label></div><p class="warn" id="storeMsg" role="alert"></p><div class="wrap">'+btn('닫기','modal.close()')+'<button class="primary" type="submit">매장 만들기</button></div></form>')}
+function openResetPassword(userId,username){show('비밀번호 초기화','<form onsubmit="resetPassword(event,\''+esc(userId)+'\')"><p class="sub">'+esc(username)+' 계정의 비밀번호를 새로 설정합니다. 비워 두면 임시 비밀번호를 자동으로 만들어 보여 드립니다. 기존 로그인은 모두 해제됩니다.</p><label>새 비밀번호<input type="password" name="password" minlength="8" maxlength="200" autocomplete="new-password" placeholder="비워 두면 자동 생성"></label><p class="warn" id="resetMsg" role="alert"></p><div class="wrap"><button type="button" onclick="openStores()">취소</button><button class="primary" type="submit">초기화</button></div></form>')}
+async function resetPassword(e,userId){e.preventDefault();const f=e.target,m=$('#resetMsg');m.textContent='';const pw=f.elements.password.value||''
+ try{const res=await fetch('/api/admin/users/'+encodeURIComponent(userId)+'/reset-password',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(pw?{password:pw}:{})});if(authExpired(res))return;const j=await res.json().catch(()=>null)
+  if(!res.ok){m.textContent=(j&&(j.error||j.message))||'비밀번호를 초기화하지 못했습니다.';return}
+  const text=j.temporaryPassword?('임시 비밀번호를 만들었습니다: '+j.temporaryPassword+' — 이 화면을 닫으면 다시 볼 수 없습니다.'):'비밀번호를 초기화했습니다.'
+  show('비밀번호 초기화 완료','<p class="ok">'+esc(j.username)+' · '+esc(text)+'</p><div class="wrap">'+btn('매장 관리로 돌아가기','openStores()','primary')+btn('닫기','modal.close()')+'</div>')
+ }catch{m.textContent='서버에 연결할 수 없습니다.'}}
+async function createStore(e){e.preventDefault();const f=e.target,m=$('#storeMsg');m.textContent='';const body={storeName:f.elements.storeName.value.trim(),username:f.elements.username.value.trim(),password:f.elements.password.value,phone:f.elements.phone.value.trim()}
+ try{const res=await fetch('/api/admin/stores',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(authExpired(res))return;const j=await res.json().catch(()=>null)
+  if(!res.ok){m.textContent=(j&&(j.error||j.message))||'매장을 만들지 못했습니다.';return}
+  await refreshAuthStores();render(page);await loadStoresModal('매장 “'+j.store.name+'”과(와) 계정 '+j.user.username+'을(를) 만들었습니다.')
+ }catch{m.textContent='서버에 연결할 수 없습니다.'}}
+
+bootAuth()
 if(typeof window!=='undefined'&&window.addEventListener)window.addEventListener('resize',()=>queueJoinBridges())
 setInterval(pollState,4000)
 setInterval(()=>{if(!modal.open&&!arranging&&!document.activeElement?.closest?.('.floorDate')&&[0,5].includes(page))render()},60000)

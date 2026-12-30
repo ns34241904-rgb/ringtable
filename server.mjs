@@ -1,12 +1,18 @@
 // 링테이블 × KAT Cloud 연동 서버
-// 실행: node server.mjs   (환경변수 PORT, DATABASE_URL, DATA_DIR, KAT_WEBHOOK_SECRET, KAT_TOOL_TOKEN)
+// 실행: node server.mjs
+// 환경변수: PORT, DATABASE_URL, DATA_DIR, KAT_WEBHOOK_SECRET, KAT_TOOL_TOKEN,
+//           ADMIN_USERNAME, ADMIN_PASSWORD(최초 관리자 계정 부트스트랩), AUTH_DISABLED(로컬 테스트 전용)
 import http from 'node:http'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import { createStore } from './src/store.mjs'
+import { createStore, DEFAULT_STORE_ID } from './src/store.mjs'
 import { Repository } from './src/repo.mjs'
+import {
+  hashPassword, verifyPassword, sha256Hex, newSessionToken, newId, generateTempPassword,
+  passwordProblem, normalizeUsername,
+} from './src/auth.mjs'
 import {
   ApiError, normalizeState, checkAvailability, createReservation, modifyReservation,
   cancelReservation, patchReservation, resolveBooking, findReservations,
@@ -27,6 +33,15 @@ const store = createStore({ ...process.env, DATA_DIR })
 const repo = new Repository(store)
 let warnedNoSecret = false
 
+// ---------------- 인증 설정 ----------------
+
+// AUTH_DISABLED=1 은 로컬 테스트(smoke/ui-sync 등) 전용. 운영(NODE_ENV=production)에서는 무시하고 항상 인증을 요구한다.
+const AUTH_DISABLED = process.env.AUTH_DISABLED === '1' && process.env.NODE_ENV !== 'production'
+const SESSION_COOKIE = 'rt_session'
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000
+const SESSION_MAX_AGE_SEC = Math.floor(SESSION_TTL_MS / 1000)
+const LOCAL_ADMIN = Object.freeze({ id: 'local-admin', username: 'admin', role: 'admin', storeId: null, createdAt: null })
+
 // ---------------- HTTP helpers ----------------
 
 function json(res, status, obj, extraHeaders = {}) {
@@ -36,7 +51,7 @@ function json(res, status, obj, extraHeaders = {}) {
     'Content-Length': body.length,
     'Cache-Control': 'no-store',
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, Idempotency-Key, X-Kat-Tool-Token, If-Match',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, Idempotency-Key, X-Kat-Tool-Token, If-Match, X-Store-Id',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     'Access-Control-Expose-Headers': 'ETag',
     ...extraHeaders,
@@ -69,6 +84,130 @@ async function readJson(req, maxBytes = MAX_JSON) {
   } catch {
     throw new ApiError(400, 'JSON 본문을 해석할 수 없습니다.')
   }
+}
+
+// ---------------- 인증·권한 헬퍼 ----------------
+
+function parseCookies(req) {
+  const out = {}
+  const raw = String(req.headers.cookie || '')
+  for (const part of raw.split(';')) {
+    const i = part.indexOf('=')
+    if (i < 0) continue
+    const k = part.slice(0, i).trim()
+    if (!k) continue
+    const v = part.slice(i + 1).trim()
+    try { out[k] = decodeURIComponent(v) } catch { out[k] = v }
+  }
+  return out
+}
+
+function isSecureRequest(req) {
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase()
+  return process.env.NODE_ENV === 'production' || proto === 'https'
+}
+
+function sessionCookie(req, token, maxAgeSec) {
+  const parts = [`${SESSION_COOKIE}=${encodeURIComponent(token)}`, 'HttpOnly', 'SameSite=Lax', 'Path=/', `Max-Age=${maxAgeSec}`]
+  if (isSecureRequest(req)) parts.push('Secure')
+  return parts.join('; ')
+}
+
+function publicUser(u) {
+  if (!u) return null
+  return { id: u.id, username: u.username, role: u.role, storeId: u.storeId ?? null, createdAt: u.createdAt || null }
+}
+
+function publicStore(s) {
+  return { id: s.id, name: s.name || '', phone: s.phone || '', createdAt: s.createdAt || null, revision: s.revision ?? 0, updatedAt: s.updatedAt || null }
+}
+
+async function currentAuth(req) {
+  if (AUTH_DISABLED) return { user: LOCAL_ADMIN, tokenHash: null }
+  const token = parseCookies(req)[SESSION_COOKIE]
+  if (!token) return null
+  const tokenHash = sha256Hex(token)
+  const sess = await store.getSession(tokenHash)
+  if (!sess) return null
+  if (!sess.expiresAt || Date.parse(sess.expiresAt) <= Date.now()) {
+    await store.deleteSession(tokenHash)
+    return null
+  }
+  const user = await store.findUserById(sess.userId)
+  if (!user) return null
+  return { user, tokenHash }
+}
+
+async function requireUser(req) {
+  const auth = await currentAuth(req)
+  if (!auth) throw new ApiError(401, '로그인이 필요합니다.')
+  return auth
+}
+
+async function requireAdmin(req) {
+  const auth = await requireUser(req)
+  if (!auth.user || auth.user.role !== 'admin') throw new ApiError(403, '관리자 권한이 필요합니다.')
+  return auth
+}
+
+async function accessibleStores(user) {
+  const all = await repo.listStores()
+  if (user.role === 'admin') return all.map(publicStore)
+  const own = all.find(s => s.id === user.storeId)
+  return own ? [publicStore(own)] : []
+}
+
+// 매장 데이터 API(세션 인증)용: 요청한 매장을 해석하고 권한을 검사한다.
+async function resolveStoreId(req, url, auth) {
+  const { user } = auth
+  const headerVal = req.headers['x-store-id']
+  const requested = String(url.searchParams.get('storeId') || (typeof headerVal === 'string' ? headerVal : '') || '').trim()
+  const all = await repo.listStores()
+  if (user.role !== 'admin') {
+    if (requested && requested !== user.storeId) throw new ApiError(403, '이 매장의 데이터에 접근할 권한이 없습니다.')
+    if (!user.storeId) throw new ApiError(403, '매장이 연결되지 않은 계정입니다.')
+    if (!all.some(s => s.id === user.storeId)) throw new ApiError(404, '매장을 찾을 수 없습니다.')
+    return user.storeId
+  }
+  let sid = requested
+  if (!sid) sid = all.some(s => s.id === DEFAULT_STORE_ID) ? DEFAULT_STORE_ID : (all[0]?.id || DEFAULT_STORE_ID)
+  if (!all.some(s => s.id === sid)) throw new ApiError(404, '매장을 찾을 수 없습니다.')
+  return sid
+}
+
+// KAT 전화/웹훅은 세션 쿠키가 없으므로 요청 안의 매장 식별자(storeId/calledNumber/to/groupId 등)를
+// stores[].phone 과 대조해 매장을 찾고, 없으면 기본 매장(default)으로 폴백한다.
+function phoneDigits(v) {
+  return String(v ?? '').replace(/\D/g, '')
+}
+function phoneMatches(storePhone, candidate) {
+  const a = phoneDigits(storePhone)
+  const b = phoneDigits(candidate)
+  if (!a || !b) return false
+  if (a === b) return true
+  return a.length >= 10 && b.length >= 10 && a.slice(-10) === b.slice(-10)
+}
+
+async function resolveKatStoreId(url, ...probes) {
+  const all = await repo.listStores()
+  const ids = new Set(all.map(s => s.id))
+  const pick = (obj, keys) => keys.flatMap(k => (obj && obj[k] !== undefined && obj[k] !== null && obj[k] !== '') ? [obj[k]] : [])
+  const explicit = [...pick(null, []), ...probes.flatMap(p => pick(p, ['storeId', 'store_id']))]
+  if (url) explicit.push(url.searchParams.get('storeId'))
+  for (const raw of explicit) {
+    if (raw === undefined || raw === null || raw === '') continue
+    const id = String(raw)
+    if (ids.has(id)) return id
+  }
+  const phoneKeys = ['calledNumber', 'called_number', 'toNumber', 'to_number', 'to', 'groupId', 'group_id', 'phoneNumber', 'phone_number', 'storePhone', 'phone']
+  const candidates = [...probes.flatMap(p => pick(p, phoneKeys))]
+  if (url) candidates.push(url.searchParams.get('calledNumber'), url.searchParams.get('to'), url.searchParams.get('groupId'))
+  for (const c of candidates) {
+    const hit = all.find(s => phoneMatches(s.phone, c))
+    if (hit) return hit.id
+  }
+  if (ids.has(DEFAULT_STORE_ID)) return DEFAULT_STORE_ID
+  return all[0]?.id || DEFAULT_STORE_ID
 }
 
 function requireToolAuth(req) {
@@ -145,9 +284,10 @@ function parseBaseRevision(req, body, incomingRaw) {
 
 // ---------------- KAT 웹훅 ----------------
 
-async function downloadRecordings(callHistoryId) {
+async function downloadRecordings(callHistoryId, storeId = DEFAULT_STORE_ID) {
   if (process.env.KAT_RECORDINGS_DOWNLOAD === 'false') return
-  const { state } = await repo.read()
+  const rep = repo.forStore(storeId)
+  const { state } = await rep.read()
   const call = state.calls.find(c => c.katCallId === callHistoryId)
   const recs = call?.recordings
   if (!recs || typeof recs !== 'object') return
@@ -164,7 +304,7 @@ async function downloadRecordings(callHistoryId) {
       const safeId = String(callHistoryId).replace(/[^a-zA-Z0-9_-]/g, '_')
       const filename = `${safeId}-${kind}.${ext}`
       await fs.writeFile(path.join(RECORDINGS_DIR, filename), buf)
-      await repo.mutate(st => {
+      await rep.mutate(st => {
         const c = st.calls.find(x => x.katCallId === callHistoryId)
         if (!c) return { changed: false }
         c.localRecording = `/recordings/${filename}`
@@ -177,7 +317,7 @@ async function downloadRecordings(callHistoryId) {
   }
 }
 
-async function handleKatWebhook(req, res) {
+async function handleKatWebhook(req, res, url) {
   const raw = await readRaw(req, MAX_WEBHOOK)
   const signature = req.headers['x-webhook-signature']
   const timestamp = req.headers['x-webhook-timestamp']
@@ -207,9 +347,12 @@ async function handleKatWebhook(req, res) {
   }
 
   const nowMs = Date.now()
+  // 매장 식별자(storeId/calledNumber/to/groupId 등) 또는 stores[].phone 매칭 → 없으면 default
+  const storeId = await resolveKatStoreId(url, event, data)
+  const rep = repo.forStore(storeId)
   let result = null
   try {
-    result = await repo.mutate(state => {
+    result = await rep.mutate(state => {
       logKatEvent(state, event, nowMs)
       let value = null
       if (eventType === 'CALL_COMPLETED') {
@@ -227,36 +370,40 @@ async function handleKatWebhook(req, res) {
 
   const callHistoryId = data.callHistoryId ? String(data.callHistoryId) : null
   json(res, 200, {
-    ok: true, received: true, eventId, eventType,
+    ok: true, received: true, eventId, eventType, storeId,
     callId: result?.id || null,
     hasRecording: !!(result?.recordings || (eventType === 'RECORDING_COMPLETED' && data.recordings)),
   })
   if (callHistoryId && (eventType === 'CALL_COMPLETED' || eventType === 'RECORDING_COMPLETED')) {
-    void downloadRecordings(callHistoryId).catch(err => console.warn('[recording]', err.message))
+    void downloadRecordings(callHistoryId, storeId).catch(err => console.warn('[recording]', err.message))
   }
 }
 
 // ---------------- KAT 에이전트 도구 ----------------
 
-async function handleCheckAvailability(req, res) {
+async function handleCheckAvailability(req, res, url) {
   requireToolAuth(req)
   const body = await readJson(req)
-  const { state } = await repo.read()
+  const storeId = await resolveKatStoreId(url, body, body?.data)
+  const rep = repo.forStore(storeId)
+  const { state } = await rep.read()
   const result = checkAvailability(state, body, Date.now())
   return json(res, 200, result)
 }
 
-async function handleCreateReservation(req, res) {
+async function handleCreateReservation(req, res, url) {
   requireToolAuth(req)
   const key = idemKey(req)
+  const body = await readJson(req)
+  const storeId = await resolveKatStoreId(url, body, body?.data)
+  const rep = repo.forStore(storeId)
   if (key) {
-    const { state } = await repo.read()
+    const { state } = await rep.read()
     const hit = state.idempotency?.[key]
     if (hit) return json(res, hit.statusCode || 200, hit.body)
   }
-  const body = await readJson(req)
   const katCallId = String(req.headers['x-zerocall-call-id'] || req.headers['x-kat-call-id'] || '').trim() || null
-  const out = await repo.mutate(state => {
+  const out = await rep.mutate(state => {
     if (key && state.idempotency?.[key]) return { changed: false, value: state.idempotency[key] }
     const result = createReservation(state, body, { source: 'KAT', requirePhone: true, katCallId, nowMs: Date.now() })
     const response = {
@@ -278,15 +425,17 @@ async function handleCreateReservation(req, res) {
   return json(res, 201, out.body)
 }
 
-async function handleCancelOrModify(req, res) {
+async function handleCancelOrModify(req, res, url) {
   requireToolAuth(req)
   const key = idemKey(req)
+  const body = await readJson(req)
+  const storeId = await resolveKatStoreId(url, body, body?.data)
+  const rep = repo.forStore(storeId)
   if (key) {
-    const { state } = await repo.read()
+    const { state } = await rep.read()
     const hit = state.idempotency?.[key]
     if (hit) return json(res, hit.statusCode || 200, hit.body)
   }
-  const body = await readJson(req)
   const katCallId = String(req.headers['x-zerocall-call-id'] || req.headers['x-kat-call-id'] || '').trim() || null
   let action = String(body.action || '').trim().toLowerCase()
   if (!action) {
@@ -297,7 +446,7 @@ async function handleCancelOrModify(req, res) {
   }
 
   if (action === 'lookup') {
-    const { state } = await repo.read()
+    const { state } = await rep.read()
     const matches = findReservations(state, body)
     if (!matches.length) {
       const notFound = {
@@ -320,7 +469,7 @@ async function handleCancelOrModify(req, res) {
         : `${reservations[0].name}님의 예약을 찾았습니다. ${dateTextKo(reservations[0].date)} ${timeTextKo(reservations[0].time)} 인원 ${peopleKo(reservations[0].num)}, ${reservations[0].status} 상태입니다.`,
     }
     if (key) {
-      const saved = await repo.mutate(state => {
+      const saved = await rep.mutate(state => {
         if (state.idempotency?.[key]) return { changed: false, value: state.idempotency[key] }
         rememberIdempotency(state, key, 200, response)
         return { changed: true, value: { statusCode: 200, body: response } }
@@ -330,7 +479,7 @@ async function handleCancelOrModify(req, res) {
     return json(res, 200, response)
   }
 
-  const out = await repo.mutate(state => {
+  const out = await rep.mutate(state => {
     if (key && state.idempotency?.[key]) return { changed: false, value: state.idempotency[key] }
     let result
     if (action === 'cancel') {
@@ -357,6 +506,170 @@ async function handleCancelOrModify(req, res) {
   return json(res, 200, out.body)
 }
 
+// ---------------- 인증 API ----------------
+
+const loginFailures = new Map() // key: ip|username → { count, firstAt }
+const LOGIN_FAIL_LIMIT = 10
+const LOGIN_FAIL_WINDOW_MS = 10 * 60 * 1000
+
+function clientIp(req) {
+  const xff = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()
+  return xff || req.socket?.remoteAddress || 'unknown'
+}
+
+function loginKey(req, username) {
+  return `${clientIp(req)}|${username}`
+}
+
+function loginBlocked(key) {
+  const rec = loginFailures.get(key)
+  if (!rec) return false
+  if (Date.now() - rec.firstAt > LOGIN_FAIL_WINDOW_MS) { loginFailures.delete(key); return false }
+  return rec.count >= LOGIN_FAIL_LIMIT
+}
+
+function recordLoginFailure(key) {
+  const rec = loginFailures.get(key)
+  if (!rec || Date.now() - rec.firstAt > LOGIN_FAIL_WINDOW_MS) loginFailures.set(key, { count: 1, firstAt: Date.now() })
+  else rec.count += 1
+  if (loginFailures.size > 5000) {
+    const cutoff = Date.now() - LOGIN_FAIL_WINDOW_MS
+    for (const [k, v] of loginFailures) if (v.firstAt < cutoff) loginFailures.delete(k)
+  }
+}
+
+async function handleLogin(req, res) {
+  if (AUTH_DISABLED) {
+    return json(res, 400, { ok: false, error: '로컬 테스트 모드(AUTH_DISABLED)에서는 로그인이 필요하지 않습니다.' })
+  }
+  const body = await readJson(req)
+  const username = normalizeUsername(body.username)
+  const password = typeof body.password === 'string' ? body.password : ''
+  if (!username || !password) return json(res, 400, { ok: false, error: '아이디와 비밀번호를 모두 입력해 주세요.' })
+  const key = loginKey(req, username)
+  if (loginBlocked(key)) {
+    return json(res, 429, { ok: false, error: '로그인 시도가 너무 많습니다. 10분 후 다시 시도해 주세요.' })
+  }
+  const user = await store.findUserByUsername(username)
+  const ok = user ? verifyPassword(password, user.passwordHash) : false
+  if (!user || !ok) {
+    recordLoginFailure(key)
+    return json(res, 401, { ok: false, error: '아이디 또는 비밀번호가 올바르지 않습니다.' })
+  }
+  loginFailures.delete(key)
+  const token = newSessionToken()
+  const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString()
+  await store.createSession({ tokenHash: sha256Hex(token), userId: user.id, expiresAt })
+  return json(res, 200, {
+    ok: true,
+    user: publicUser(user),
+    stores: await accessibleStores(user),
+  }, { 'Set-Cookie': sessionCookie(req, token, SESSION_MAX_AGE_SEC) })
+}
+
+async function handleLogout(req, res) {
+  if (!AUTH_DISABLED) {
+    const token = parseCookies(req)[SESSION_COOKIE]
+    if (token) await store.deleteSession(sha256Hex(token))
+  }
+  return json(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie(req, '', 0) })
+}
+
+async function handleMe(req, res) {
+  const auth = await currentAuth(req)
+  if (!auth) return json(res, 401, { ok: false, error: '로그인이 필요합니다.' })
+  return json(res, 200, {
+    ok: true,
+    user: publicUser(auth.user),
+    stores: await accessibleStores(auth.user),
+    authDisabled: AUTH_DISABLED,
+  })
+}
+
+async function handleChangePassword(req, res) {
+  if (AUTH_DISABLED) return json(res, 400, { ok: false, error: '로컬 테스트 모드에서는 비밀번호를 변경할 수 없습니다.' })
+  const auth = await requireUser(req)
+  const body = await readJson(req)
+  const current = typeof body.currentPassword === 'string' ? body.currentPassword : ''
+  const next = typeof body.newPassword === 'string' ? body.newPassword : ''
+  const user = await store.findUserById(auth.user.id)
+  if (!user || !verifyPassword(current, user.passwordHash)) {
+    // 401 대신 400: 프론트엔드가 세션 만료(401)로 오인해 로그아웃하지 않도록
+    return json(res, 400, { ok: false, error: '현재 비밀번호가 올바르지 않습니다.' })
+  }
+  const problem = passwordProblem(next)
+  if (problem) return json(res, 400, { ok: false, error: problem })
+  if (current === next) return json(res, 400, { ok: false, error: '새 비밀번호는 현재 비밀번호와 달라야 합니다.' })
+  await store.updateUserPassword(user.id, hashPassword(next))
+  await store.deleteSessionsForUser(user.id, auth.tokenHash) // 현재 세션만 유지
+  return json(res, 200, { ok: true })
+}
+
+// ---------------- 관리자 API ----------------
+
+async function handleAdminListStores(req, res) {
+  await requireAdmin(req)
+  const stores = await repo.listStores()
+  const users = await store.listUsers()
+  const storesOut = stores.map(s => ({
+    ...publicStore(s),
+    users: users.filter(u => u.storeId === s.id).map(u => ({ id: u.id, username: u.username, role: u.role, createdAt: u.createdAt })),
+  }))
+  const admins = users.filter(u => u.role === 'admin').map(u => ({ id: u.id, username: u.username, role: u.role, createdAt: u.createdAt }))
+  return json(res, 200, { ok: true, stores: storesOut, admins })
+}
+
+async function handleAdminCreateStore(req, res) {
+  await requireAdmin(req)
+  const body = await readJson(req)
+  const storeName = String(body.storeName || '').trim()
+  const username = normalizeUsername(body.username)
+  const password = typeof body.password === 'string' ? body.password : ''
+  const phone = String(body.phone || '').trim()
+  if (!storeName || storeName.length > 60) return json(res, 400, { ok: false, error: '매장 이름을 1~60자로 입력해 주세요.' })
+  if (!/^[a-z0-9][a-z0-9._-]{2,29}$/.test(username)) return json(res, 400, { ok: false, error: '아이디는 영문 소문자·숫자·._- 로 3~30자여야 합니다.' })
+  const problem = passwordProblem(password)
+  if (problem) return json(res, 400, { ok: false, error: problem })
+  if (phone && phoneDigits(phone).length < 8) return json(res, 400, { ok: false, error: '전화번호 형식을 확인해 주세요.' })
+  if (await store.findUserByUsername(username)) return json(res, 409, { ok: false, error: '이미 사용 중인 아이디입니다.' })
+  if (phone) {
+    const all = await repo.listStores()
+    if (all.some(s => s.phone && phoneMatches(s.phone, phone))) {
+      return json(res, 409, { ok: false, error: '이미 다른 매장에 등록된 전화번호입니다.' })
+    }
+  }
+  const storeId = newId('store', 4)
+  const meta = await repo.createStore({ id: storeId, name: storeName, phone })
+  if (!meta) return json(res, 409, { ok: false, error: '매장을 만들지 못했습니다. 다시 시도해 주세요.' })
+  const user = await store.createUser({
+    id: newId('usr', 6), username, passwordHash: hashPassword(password), role: 'store', storeId, createdAt: new Date().toISOString(),
+  })
+  if (!user) return json(res, 409, { ok: false, error: '이미 사용 중인 아이디입니다.' })
+  return json(res, 201, { ok: true, store: publicStore(meta), user: publicUser(user) })
+}
+
+async function handleAdminResetPassword(req, res, userId) {
+  await requireAdmin(req)
+  const user = await store.findUserById(userId)
+  if (!user) return json(res, 404, { ok: false, error: '계정을 찾을 수 없습니다.' })
+  const body = await readJson(req)
+  let pwd = typeof body.password === 'string' ? body.password : ''
+  let generated = false
+  if (!pwd) {
+    pwd = generateTempPassword(12)
+    generated = true
+  } else {
+    const problem = passwordProblem(pwd)
+    if (problem) return json(res, 400, { ok: false, error: problem })
+  }
+  await store.updateUserPassword(user.id, hashPassword(pwd))
+  await store.deleteSessionsForUser(user.id, null) // 기존 세션 모두 무효화
+  return json(res, 200, {
+    ok: true, userId: user.id, username: user.username,
+    temporaryPassword: generated ? pwd : null,
+  })
+}
+
 // ---------------- 일반 API ----------------
 
 async function handleApi(req, res, url) {
@@ -364,12 +677,15 @@ async function handleApi(req, res, url) {
   const method = req.method || 'GET'
 
   if (p === '/api/health' && method === 'GET') {
-    const { state, revision } = await repo.read()
+    const stores = await repo.listStores()
+    const defaultId = stores.some(s => s.id === DEFAULT_STORE_ID) ? DEFAULT_STORE_ID : (stores[0]?.id || DEFAULT_STORE_ID)
+    const { state, revision } = await repo.read(defaultId)
     return json(res, 200, {
       ok: true, status: 'ok', service: 'ringtable-app',
       storage: store.kind, revision, shop: state.shop,
       time: new Date().toISOString(), kst: `${kstDate()} ${kstTime()}`,
       uptimeSec: Math.round(process.uptime()),
+      auth: { required: !AUTH_DISABLED, stores: stores.length, users: (await store.listUsers()).length },
       kat: {
         webhookSecretConfigured: !!process.env.KAT_WEBHOOK_SECRET,
         toolTokenRequired: !!process.env.KAT_TOOL_TOKEN,
@@ -377,10 +693,63 @@ async function handleApi(req, res, url) {
     })
   }
 
+  // ---- 인증(공개) ----
+  if (p === '/api/auth/login') {
+    if (method !== 'POST') throw new ApiError(405, 'Method Not Allowed')
+    return handleLogin(req, res)
+  }
+  if (p === '/api/auth/logout') {
+    if (method !== 'POST') throw new ApiError(405, 'Method Not Allowed')
+    return handleLogout(req, res)
+  }
+  if (p === '/api/auth/me') {
+    if (method !== 'GET') throw new ApiError(405, 'Method Not Allowed')
+    return handleMe(req, res)
+  }
+  if (p === '/api/auth/password') {
+    if (method !== 'POST') throw new ApiError(405, 'Method Not Allowed')
+    return handleChangePassword(req, res)
+  }
+
+  // ---- 관리자 전용 ----
+  if (p === '/api/admin/stores') {
+    if (method === 'GET') return handleAdminListStores(req, res)
+    if (method === 'POST') return handleAdminCreateStore(req, res)
+    throw new ApiError(405, 'Method Not Allowed')
+  }
+  const resetMatch = p.match(/^\/api\/admin\/users\/([^/]+)\/reset-password$/)
+  if (resetMatch) {
+    if (method !== 'POST') throw new ApiError(405, 'Method Not Allowed')
+    return handleAdminResetPassword(req, res, decodeURIComponent(resetMatch[1]))
+  }
+
+  // ---- KAT 에이전트 도구·웹훅: 세션 쿠키가 없으므로 KAT_WEBHOOK_SECRET / KAT_TOOL_TOKEN 으로 인증 ----
+  if (p === '/api/kat/check-availability') {
+    if (method !== 'POST') throw new ApiError(405, 'Method Not Allowed')
+    return handleCheckAvailability(req, res, url)
+  }
+  if (p === '/api/kat/create-reservation') {
+    if (method !== 'POST') throw new ApiError(405, 'Method Not Allowed')
+    return handleCreateReservation(req, res, url)
+  }
+  if (p === '/api/kat/cancel-or-modify') {
+    if (method !== 'POST') throw new ApiError(405, 'Method Not Allowed')
+    return handleCancelOrModify(req, res, url)
+  }
+  if (p === '/api/kat/webhook') {
+    if (method !== 'POST') throw new ApiError(405, 'Method Not Allowed')
+    return handleKatWebhook(req, res, url)
+  }
+
+  // ---- 이하 모든 API 는 로그인(세션) 필요 ----
+  const auth = await requireUser(req)
+  const storeId = await resolveStoreId(req, url, auth)
+  const rep = repo.forStore(storeId)
+
   if (p === '/api/state') {
     if (method === 'GET') {
-      const c = await repo.read()
-      return json(res, 200, { ok: true, revision: c.revision, updatedAt: c.updatedAt, storage: store.kind, state: c.state }, { ETag: `"${c.revision}"` })
+      const c = await rep.read()
+      return json(res, 200, { ok: true, storeId: rep.id, revision: c.revision, updatedAt: c.updatedAt, storage: store.kind, state: c.state }, { ETag: `"${c.revision}"` })
     }
     if (method === 'PUT' || method === 'POST') {
       const body = await readJson(req, 4 * 1024 * 1024)
@@ -389,27 +758,28 @@ async function handleApi(req, res, url) {
       const incoming = normalizeState(incomingRaw)
       if (!incoming) throw new ApiError(400, 'state 객체가 필요합니다.')
       if (!Array.isArray(incoming.tables) || !incoming.tables.length) throw new ApiError(400, 'state.tables 가 필요합니다.')
+      if (incoming.shop !== undefined && incoming.shop !== null) incoming.shop = String(incoming.shop)
       const baseRevision = parseBaseRevision(req, body, incomingRaw)
       // 선택: 명시적 삭제 의사(레거시 병합에서만 사용). 예) { bookIds: ['bk_x'], callIds: [], orderIds: [] }
       const deleted = wrapped && body.deleted && typeof body.deleted === 'object' ? body.deleted : undefined
-      const saved = await repo.replaceState(incoming, baseRevision, { deleted })
+      const saved = await rep.replaceState(incoming, baseRevision, { deleted })
       if (saved && saved.conflict) {
         const message = '그 사이 다른 곳(KAT 전화·다른 탭)에서 먼저 저장되었습니다. 최신 상태와 병합한 뒤 다시 저장해 주세요.'
         return json(res, 409, {
-          ok: false, code: 'REVISION_CONFLICT', error: message, message,
+          ok: false, code: 'REVISION_CONFLICT', error: message, message, storeId: rep.id,
           baseRevision: baseRevision ?? null,
           revision: saved.revision, updatedAt: saved.updatedAt, storage: store.kind,
           state: saved.state,
         }, { ETag: `"${saved.revision}"` })
       }
-      return json(res, 200, { ok: true, revision: saved.revision, updatedAt: saved.updatedAt, storage: store.kind, state: saved.state }, { ETag: `"${saved.revision}"` })
+      return json(res, 200, { ok: true, storeId: rep.id, revision: saved.revision, updatedAt: saved.updatedAt, storage: store.kind, state: saved.state }, { ETag: `"${saved.revision}"` })
     }
     throw new ApiError(405, 'Method Not Allowed')
   }
 
   if (p === '/api/reservations') {
     if (method === 'GET') {
-      const { state } = await repo.read()
+      const { state } = await rep.read()
       const date = url.searchParams.get('date')
       const all = url.searchParams.get('all') === '1' || url.searchParams.get('all') === 'true'
       const status = url.searchParams.get('status')
@@ -424,7 +794,7 @@ async function handleApi(req, res, url) {
     }
     if (method === 'POST') {
       const body = await readJson(req)
-      const result = await repo.mutate(state => createReservation(state, body, { source: 'manual', requirePhone: false, nowMs: Date.now() }))
+      const result = await rep.mutate(state => createReservation(state, body, { source: 'manual', requirePhone: false, nowMs: Date.now() }))
       return json(res, 201, { ok: true, ...result })
     }
     throw new ApiError(405, 'Method Not Allowed')
@@ -434,28 +804,28 @@ async function handleApi(req, res, url) {
   if (rMatch) {
     const id = decodeURIComponent(rMatch[1])
     if (method === 'GET') {
-      const { state } = await repo.read()
+      const { state } = await rep.read()
       const t = resolveBooking(state, id)
       return json(res, 200, { ok: true, reservation: reservationView(state, t.booking, t.index) })
     }
     if (method === 'PATCH' || method === 'PUT') {
       const body = await readJson(req)
       const katCallId = String(req.headers['x-zerocall-call-id'] || '').trim() || null
-      const result = await repo.mutate(state => patchReservation(state, id, body, { nowMs: Date.now(), katCallId }))
+      const result = await rep.mutate(state => patchReservation(state, id, body, { nowMs: Date.now(), katCallId }))
       return json(res, 200, {
         ok: true, ...result,
         reservation: result.reservation,
       })
     }
     if (method === 'DELETE') {
-      const result = await repo.mutate(state => cancelReservation(state, { reservationId: id }, { nowMs: Date.now() }))
+      const result = await rep.mutate(state => cancelReservation(state, { reservationId: id }, { nowMs: Date.now() }))
       return json(res, 200, { ok: true, ...result })
     }
     throw new ApiError(405, 'Method Not Allowed')
   }
 
   if (p === '/api/calls' && method === 'GET') {
-    const { state } = await repo.read()
+    const { state } = await rep.read()
     const limit = Math.max(1, Math.min(500, Number(url.searchParams.get('limit') || 100)))
     const calls = state.calls.slice(0, limit).map((c, index) => ({ ...c, index }))
     return json(res, 200, { ok: true, count: calls.length, total: state.calls.length, calls })
@@ -465,7 +835,7 @@ async function handleApi(req, res, url) {
   if (cMatch) {
     const id = decodeURIComponent(cMatch[1])
     if (method === 'GET') {
-      const { state } = await repo.read()
+      const { state } = await rep.read()
       let idx = state.calls.findIndex(c => c.id === id || c.katCallId === id)
       if (idx < 0 && /^\d+$/.test(id)) idx = Number(id)
       if (idx < 0 || idx >= state.calls.length) throw new ApiError(404, '통화 기록을 찾을 수 없습니다.')
@@ -473,7 +843,7 @@ async function handleApi(req, res, url) {
     }
     if (method === 'PATCH') {
       const body = await readJson(req)
-      const updated = await repo.mutate(state => {
+      const updated = await rep.mutate(state => {
         let idx = state.calls.findIndex(c => c.id === id || c.katCallId === id)
         if (idx < 0 && /^\d+$/.test(id)) idx = Number(id)
         if (idx < 0 || idx >= state.calls.length) throw new ApiError(404, '통화 기록을 찾을 수 없습니다.')
@@ -492,24 +862,8 @@ async function handleApi(req, res, url) {
     throw new ApiError(405, 'Method Not Allowed')
   }
 
-  if (p === '/api/kat/check-availability') {
-    if (method !== 'POST') throw new ApiError(405, 'Method Not Allowed')
-    return handleCheckAvailability(req, res)
-  }
-  if (p === '/api/kat/create-reservation') {
-    if (method !== 'POST') throw new ApiError(405, 'Method Not Allowed')
-    return handleCreateReservation(req, res)
-  }
-  if (p === '/api/kat/cancel-or-modify') {
-    if (method !== 'POST') throw new ApiError(405, 'Method Not Allowed')
-    return handleCancelOrModify(req, res)
-  }
-  if (p === '/api/kat/webhook') {
-    if (method !== 'POST') throw new ApiError(405, 'Method Not Allowed')
-    return handleKatWebhook(req, res)
-  }
   if (p === '/api/kat/events' && method === 'GET') {
-    const { state } = await repo.read()
+    const { state } = await rep.read()
     return json(res, 200, { ok: true, count: state.katEvents.length, events: state.katEvents })
   }
 
@@ -574,7 +928,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'OPTIONS') {
       res.writeHead(204, {
         'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization, Idempotency-Key, X-Kat-Tool-Token, If-Match',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization, Idempotency-Key, X-Kat-Tool-Token, If-Match, X-Store-Id',
         'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
       })
       return res.end()
@@ -595,7 +949,33 @@ const server = http.createServer(async (req, res) => {
 server.keepAliveTimeout = 65_000
 server.headersTimeout = 70_000
 
+// 최초 부트스트랩: 계정이 하나도 없을 때 ADMIN_USERNAME / ADMIN_PASSWORD 가 있으면 관리자 계정 생성
+async function bootstrapAdmin() {
+  if (AUTH_DISABLED) {
+    console.warn('[auth] AUTH_DISABLED=1 — 로컬 테스트 모드: 세션 없이 관리자 권한으로 동작합니다. 운영(NODE_ENV=production)에서는 적용되지 않습니다.')
+    return
+  }
+  const users = await store.listUsers()
+  if (users.length > 0) return
+  const username = normalizeUsername(process.env.ADMIN_USERNAME || 'admin') || 'admin'
+  const password = typeof process.env.ADMIN_PASSWORD === 'string' ? process.env.ADMIN_PASSWORD : ''
+  if (!password) {
+    console.warn('[auth] 등록된 계정이 없습니다. ADMIN_USERNAME(기본 admin)·ADMIN_PASSWORD 환경변수를 설정하고 서버를 다시 시작하면 초기 관리자 계정이 생성됩니다. (로컬 미리보기: node scripts/seed-local-users.mjs)')
+    return
+  }
+  const problem = passwordProblem(password)
+  if (problem) {
+    console.error(`[auth] ADMIN_PASSWORD 설정 오류: ${problem} 관리자 계정을 만들지 않았습니다.`)
+    return
+  }
+  const created = await store.createUser({
+    id: newId('usr', 6), username, passwordHash: hashPassword(password), role: 'admin', storeId: null, createdAt: new Date().toISOString(),
+  })
+  if (created) console.log(`[auth] 초기 관리자 계정 '${username}'을(를) ADMIN_PASSWORD 환경변수로 생성했습니다.`)
+}
+
 await repo.init()
+await bootstrapAdmin()
 server.listen(PORT, HOST, () => {
   console.log(`[ringtable] 서버 시작: http://${HOST === '0.0.0.0' ? '127.0.0.1' : HOST}:${PORT} (저장소: ${store.kind}, DATA_DIR: ${DATA_DIR})`)
 })

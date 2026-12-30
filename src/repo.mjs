@@ -1,11 +1,13 @@
 import { defaultState } from './defaults.mjs'
 import { normalizeState, mergeStates, ApiError } from './ringtable.mjs'
+import { DEFAULT_STORE_ID, DEFAULT_STORE_NAME } from './store.mjs'
 
-// 상태 캐시 + 직렬화된 쓰기 잠금. 모든 변경은 mutate() 안에서만 일어난다.
+// 매장별 상태 캐시 + 직렬화된 쓰기 잠금. 모든 변경은 mutate() 안에서만 일어난다.
+// 다중 매장: this.cache 는 Map<storeId, {state, revision, updatedAt}>
 export class Repository {
   constructor(store) {
     this.store = store
-    this.cache = null
+    this.cache = new Map()
     this.chain = Promise.resolve()
   }
 
@@ -17,42 +19,55 @@ export class Repository {
 
   async init() {
     await this.store.init()
-    await this.load()
+    const stores = await this.store.listStores()
+    if (!stores.length) {
+      // 최초 부트스트랩: 기본 매장(default / 소담식당)
+      await this.store.createStore({ id: DEFAULT_STORE_ID, name: DEFAULT_STORE_NAME, phone: '' })
+      await this.loadStore(DEFAULT_STORE_ID)
+    } else if (stores.some(s => s.id === DEFAULT_STORE_ID)) {
+      await this.loadStore(DEFAULT_STORE_ID)
+    }
   }
 
-  async load() {
-    if (this.cache) return this.cache
+  // 특정 매장 상태를 캐시에 올린다. 저장소에 상태가 없으면 기본 시드(defaultState, 매장 이름 반영)를 만들어 저장한다.
+  async loadStore(storeId = DEFAULT_STORE_ID) {
+    if (this.cache.has(storeId)) return this.cache.get(storeId)
     return this.lock(async () => {
-      if (this.cache) return this.cache
-      const rec = await this.store.loadAll()
+      if (this.cache.has(storeId)) return this.cache.get(storeId)
+      const meta = await this.store.getStoreMeta(storeId)
+      if (!meta) throw new ApiError(404, '매장을 찾을 수 없습니다.')
+      const rec = await this.store.loadStore(storeId)
       if (rec && rec.state) {
         const state = normalizeState(rec.state) || defaultState()
-        this.cache = { state, revision: Number(rec.revision || 1), updatedAt: rec.updatedAt || new Date().toISOString() }
-      } else {
-        const state = defaultState()
-        state.meta = { ...(state.meta || {}) }
-        await this.store.saveAll(state, 1)
-        this.cache = { state, revision: 1, updatedAt: new Date().toISOString() }
+        const entry = { state, revision: Number(rec.revision || 1), updatedAt: rec.updatedAt || new Date().toISOString() }
+        this.cache.set(storeId, entry)
+        return entry
       }
-      return this.cache
+      const state = defaultState()
+      state.shop = meta.name || state.shop
+      state.meta = { ...(state.meta || {}) }
+      await this.store.saveStore(storeId, state, 1, 0)
+      const entry = { state, revision: 1, updatedAt: new Date().toISOString() }
+      this.cache.set(storeId, entry)
+      return entry
     })
   }
 
-  async read() {
-    const c = await this.load()
-    return { state: c.state, revision: c.revision, updatedAt: c.updatedAt }
+  async read(storeId = DEFAULT_STORE_ID) {
+    const c = await this.loadStore(storeId)
+    return { state: c.state, revision: c.revision, updatedAt: c.updatedAt, storeId }
   }
 
-  async mutate(fn) {
-    await this.load()
+  async mutate(fn, storeId = DEFAULT_STORE_ID) {
+    await this.loadStore(storeId)
     return this.lock(async () => {
-      const c = this.cache
+      const c = this.cache.get(storeId)
       const result = await fn(c.state, c)
       if (result && result.changed === false) return result.value
       c.state.meta = { ...(c.state.meta || {}), serverTouchedAt: new Date().toISOString() }
       c.revision += 1
       c.updatedAt = new Date().toISOString()
-      await this.store.saveAll(c.state, c.revision)
+      await this.store.saveStore(storeId, c.state, c.revision)
       return result && Object.hasOwn(result, 'value') ? result.value : result
     })
   }
@@ -64,10 +79,10 @@ export class Repository {
   //   (웹 UI에서 KAT 예약을 수정·취소·삭제한 경우도 의도대로 반영).
   // - baseRevision이 생략된 레거시 호출은 검증 기준이 없으므로 서버에만 있는 예약/통화를 보존하며 안전 병합한다.
   // - 첫 브라우저 저장(서버 기본 시드 마이그레이션)만 예외적으로 baseRevision 0을 허용한다.
-  async replaceState(incoming, baseRevision, opts = {}) {
-    await this.load()
+  async replaceState(incoming, baseRevision, opts = {}, storeId = DEFAULT_STORE_ID) {
+    await this.loadStore(storeId)
     return this.lock(async () => {
-      const c = this.cache
+      const c = this.cache.get(storeId)
       const cur = c.state
       const currentRev = c.revision
       const hasBase = baseRevision !== undefined && baseRevision !== null && baseRevision !== ''
@@ -100,20 +115,48 @@ export class Repository {
       }
       const nextState = normalizeState(merged)
       const nextRev = currentRev + 1
-      const saved = await this.store.saveAll(nextState, nextRev, currentRev)
+      const saved = await this.store.saveStore(storeId, nextState, nextRev, currentRev)
       if (saved === false) {
         // 다른 인스턴스/프로세스가 먼저 저장함 — 최신 저장소 상태를 읽어 충돌로 돌려준다.
-        const rec = await this.store.loadAll()
+        const rec = await this.store.loadStore(storeId)
         if (rec && rec.state) {
           const freshState = normalizeState(rec.state) || defaultState()
-          this.cache = { state: freshState, revision: Number(rec.revision || 0), updatedAt: rec.updatedAt || new Date().toISOString() }
+          this.cache.set(storeId, { state: freshState, revision: Number(rec.revision || 0), updatedAt: rec.updatedAt || new Date().toISOString() })
         }
-        return { conflict: true, state: this.cache.state, revision: this.cache.revision, updatedAt: this.cache.updatedAt }
+        const fresh = this.cache.get(storeId)
+        return { conflict: true, state: fresh.state, revision: fresh.revision, updatedAt: fresh.updatedAt }
       }
       c.state = nextState
       c.revision = nextRev
       c.updatedAt = new Date().toISOString()
       return { state: c.state, revision: c.revision, updatedAt: c.updatedAt }
     })
+  }
+
+  // ---- 매장 관리 ----
+  async listStores() {
+    return this.store.listStores()
+  }
+
+  async getStoreMeta(storeId) {
+    return this.store.getStoreMeta(storeId)
+  }
+
+  async createStore({ id, name, phone = '' }) {
+    const meta = await this.store.createStore({ id, name, phone })
+    if (!meta) return null
+    await this.loadStore(id) // 기본 시드 테이블 포함 초기 상태 생성
+    return meta
+  }
+
+  // 요청 하나에 묶인 매장 전용 저장소 파사드
+  forStore(storeId = DEFAULT_STORE_ID) {
+    const repo = this
+    return {
+      id: storeId,
+      read: () => repo.read(storeId),
+      mutate: fn => repo.mutate(fn, storeId),
+      replaceState: (incoming, baseRevision, opts) => repo.replaceState(incoming, baseRevision, opts, storeId),
+    }
   }
 }
